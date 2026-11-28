@@ -18,7 +18,7 @@ from src.api.v1 import health_snapshot, scrub
 from src.api.v1 import router as v1_router
 from src.incident import Grouper, norm
 from src.logs import configure_logging
-from src.response_adapters import pfsense_enforcement_status
+from src.pfsense_broker import LIVE_MODE, enforcement_status
 from src.service import Service
 from src.settings import Settings
 
@@ -95,9 +95,15 @@ def create_app(settings=None, *, worker=None, managed_transport=None, managed_cl
         from fastapi.responses import JSONResponse
 
         health = health_snapshot(request.app.state.service.store, config)
-        ok = health["worker_fresh"]
+        ok = health["worker_fresh"] and (
+            config.response_mode != LIVE_MODE or health["pfsense_enforcement"]["live_available"]
+        )
         return JSONResponse(
-            {"status": "ready" if ok else "degraded", "database": "ready", "worker_fresh": ok},
+            {
+                "status": "ready" if ok else "degraded",
+                "database": "ready",
+                "worker_fresh": health["worker_fresh"],
+            },
             status_code=200 if ok else 503,
         )
 
@@ -205,7 +211,7 @@ def create_app(settings=None, *, worker=None, managed_transport=None, managed_cl
             "status": "ok",
             "llm_mode": config.llm_mode,
             "response_mode": config.response_mode,
-            "pfsense_enforcement": pfsense_enforcement_status(),
+            "pfsense_enforcement": enforcement_status(request.app.state.service.store),
             "llm_configured": bool(config.llm_url and config.llm_key and config.llm_model),
             "case_count": count,
             "pending_incidents": queued + len(group.inc),

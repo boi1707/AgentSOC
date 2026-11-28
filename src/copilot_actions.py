@@ -2,13 +2,16 @@
 
 import ipaddress
 import json
+import math
 import time
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import approvals, auth
+from . import approvals, auth, response
+from .adapters.wazuh import normalize
 from .copilot import owned, redact
+from .pfsense_broker import LIVE_MODE
 from .response_adapters import BlockPlan, DryRunAdapter, PfSenseAdapter
 
 
@@ -17,12 +20,19 @@ def preview(row):
     value["evidence_ids"] = json.loads(value.pop("evidence"))
     value["original_judge_verdict"] = value.pop("judge")
     value["approval_policy"] = value.pop("policy")
+    value.pop("firewall_ruleset", None)
     if value["status"] == "prepared" and value["expires"] <= time.time():
         value["status"] = "expired"
     value.update(
-        mode="dry-run",
+        mode=value.get("mode", "dry-run"),
         blocked=False,
-        verification_status="not_verified",
+        traffic_verified=False,
+        verification_status=(
+            "runtime_verified"
+            if value.get("mode") == LIVE_MODE
+            and value["status"] in {"runtime_block_verified", "runtime_unblock_verified"}
+            else "not_verified"
+        ),
         action="block_ip",
         decision_source="human",
         evidence_gaps=["The stored investigation did not establish an attack"]
@@ -65,8 +75,16 @@ def confirmation_preview(store, owner, tid, iid, *, db=None):
     return value
 
 
-def context(db, store, settings, cid, now):
-    if (
+def context(db, store, settings, cid, now, *, require_ready=True):
+    if settings.response_mode == LIVE_MODE:
+        if (
+            not store.managed
+            or store.managed.mode != LIVE_MODE
+            or not store.managed.accepting
+            or (require_ready and not store.managed.broker_ready(db))
+        ):
+            raise HTTPException(409, "Verified pfSense broker worker is unavailable")
+    elif (
         settings.response_mode != "dry-run"
         or settings.pfsense_live_enabled
         or (store.managed and store.managed.accepting)
@@ -135,7 +153,66 @@ def policy_evidence(db, case, run, settings, policy):
     return ip, sorted(set(evidence))
 
 
-def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justification="", ttl=86400):
+def live_policy_evidence(db, case, run, settings, policy):
+    if (
+        case["synthetic"]
+        or settings.demo
+        or case["provenance"] != "received"
+        or run["case_id"] != case["id"]
+        or run["status"] != "completed"
+        or run["replay"]
+        or not run["finished"]
+        or run["mode"] != "live"
+        or case["verdict"].get("mode") != "live"
+        or json.loads(run["verdict"]) != case["verdict"]
+    ):
+        raise HTTPException(409, "Actual containment requires a current trusted live investigation")
+    if policy == "standard":
+        try:
+            confidence = case["verdict"]["confidence"]
+            if isinstance(confidence, bool) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
+                raise ValueError("Invalid stored confidence")
+            target = response.candidate(case, settings)
+            PfSenseAdapter(settings).validate_target(target)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(409, "Live response target does not meet standard policy") from None
+        evidence = sorted(set(case["verdict"]["evidence_ids"]))
+    else:
+        target, evidence = policy_evidence(db, case, run, settings, policy)
+    snapshot = json.loads(run["evidence"])["alerts"]
+    observed = {
+        row["id"]: normalize(json.loads(row["alert"]), settings.host_ips)["evidence"]
+        for row in db.execute(
+            """SELECT i.id,i.alert FROM incident_alerts l JOIN inbox i ON i.id=l.alert_id
+               WHERE l.case_id=? AND i.source=? AND i.provenance='received' AND i.synthetic=0""",
+            (case["id"], settings.wazuh_source),
+        )
+    }
+    sources = [
+        row
+        for row in snapshot
+        if row.get("kind") == "net" and row["id"] in evidence and row.get("src_ip") == target
+    ]
+    if (
+        not sources
+        or not set(evidence).issubset(observed)
+        or any(
+            row.get("dst_ip") != "172.22.50.10"
+            or observed[row["id"]].get("kind") != "net"
+            or observed[row["id"]].get("src_ip") != target
+            or observed[row["id"]].get("dst_ip") != row["dst_ip"]
+            for row in sources
+        )
+    ):
+        raise HTTPException(
+            409, "Live response requires original received traffic in the authorized direction"
+        )
+    return target, evidence
+
+
+def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justification="", ttl=None):
+    if ttl is None:
+        ttl = settings.pfsense_block_ttl if settings.response_mode == LIVE_MODE else 86400
     if policy not in {"standard", "manual_analyst"} or not 1 <= ttl <= 86400:
         raise HTTPException(422, "Invalid approval policy or duration")
     if policy == "manual_analyst" and len(justification.strip()) < 8:
@@ -150,7 +227,13 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
         if not cid:
             raise HTTPException(422, "Select an incident before preparing a response")
         case, run = context(db, store, settings, cid, now)
-        ip, evidence = policy_evidence(db, case, run, settings, policy)
+        mode = settings.response_mode
+        firewall = store.managed.identity if mode == LIVE_MODE else None
+        ruleset = store.managed.ruleset if mode == LIVE_MODE else None
+        if mode == LIVE_MODE and not 1 < ttl <= settings.pfsense_block_ttl:
+            raise HTTPException(422, "Invalid live containment duration")
+        validate = live_policy_evidence if mode == LIVE_MODE else policy_evidence
+        ip, evidence = validate(db, case, run, settings, policy)
         existing = db.execute(
             "SELECT * FROM assistant_action_intents WHERE thread_id=? AND run_id=?", (tid, run["id"])
         ).fetchone()
@@ -159,6 +242,9 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
                 existing["policy"] != policy
                 or existing["ttl"] != ttl
                 or existing["justification"] != justification
+                or existing["mode"] != mode
+                or existing["firewall_identity"] != firewall
+                or existing["firewall_ruleset"] != ruleset
             ):
                 raise HTTPException(409, "An intent already exists for this run in the conversation")
             return preview(existing)
@@ -166,8 +252,8 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
         expires = min(now + 900, run["finished"] + settings.proposal_ttl)
         db.execute(
             """INSERT INTO assistant_action_intents
-               (id,thread_id,case_id,run_id,target,evidence,judge,policy,justification,created,expires,ttl,status)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (id,thread_id,case_id,run_id,target,evidence,judge,policy,justification,created,expires,ttl,status,mode,firewall_identity,firewall_ruleset)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 iid,
                 tid,
@@ -182,6 +268,9 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
                 expires,
                 ttl,
                 "prepared",
+                mode,
+                firewall,
+                ruleset,
             ),
         )
         store.audit(owner, "copilot.prepared", iid, policy, db=db)
@@ -213,33 +302,50 @@ def _confirm(store, settings, owner, tid, iid, decision):
             return preview(row)
         if row["expires"] <= now:
             raise HTTPException(409, "Response intent has expired")
-        case, run = context(db, store, settings, row["case_id"], now)
+        if row["mode"] != settings.response_mode or (
+            row["mode"] == LIVE_MODE
+            and (
+                not store.managed
+                or row["firewall_identity"] != store.managed.identity
+                or row["firewall_ruleset"] != store.managed.ruleset
+            )
+        ):
+            raise HTTPException(409, "Response intent execution mode or firewall identity changed")
+        case, run = context(db, store, settings, row["case_id"], now, require_ready=decision == "approve")
         if run["id"] != row["run_id"] or case["verdict"].get("verdict") != row["judge"]:
             raise HTTPException(409, "Response intent is stale")
-        ip, evidence = policy_evidence(db, case, run, settings, row["policy"])
+        live = row["mode"] == LIVE_MODE
+        validate = live_policy_evidence if live else policy_evidence
+        ip, evidence = validate(db, case, run, settings, row["policy"])
         if ip != row["target"] or evidence != json.loads(row["evidence"]):
             raise HTTPException(409, "Response intent evidence changed")
-        result = (
-            DryRunAdapter().block(BlockPlan(iid, ip, now + row["ttl"], settings.protected))
-            if decision == "approve"
-            else "rejected"
-        )
+        if live and row["ttl"] > settings.pfsense_block_ttl:
+            raise HTTPException(409, "Live containment duration limit changed")
+        queued = live and decision == "approve"
+        result = "rejected"
+        if decision == "approve":
+            result = (
+                "pending_execution"
+                if queued
+                else DryRunAdapter().block(BlockPlan(iid, ip, now + row["ttl"], settings.protected))
+            )
         # The pure dry-run adapter has no external side effects. The result, audit and outbox commit together.
         db.execute("UPDATE cases SET status=? WHERE id=?", (result, case["id"]))
         action_id = db.execute(
             """INSERT INTO actions(ts,case_id,action,ip,mode,result,actor,requested_by,evidence,run_id,
-               completed_at,approved_by,rejected_by) VALUES(?,?,?,?,'dry-run',?,?,?,?,?,?,?,?)""",
+               completed_at,approved_by,rejected_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 now,
                 case["id"],
                 decision,
                 ip if decision == "approve" else None,
+                row["mode"],
                 result,
                 owner,
                 run["requested_by"],
                 row["evidence"],
                 run["id"],
-                now,
+                None if queued else now,
                 owner if decision == "approve" else None,
                 owner if decision == "reject" else None,
             ),
@@ -247,7 +353,17 @@ def _confirm(store, settings, owner, tid, iid, decision):
         db.execute(
             "UPDATE assistant_action_intents SET status=?,action_id=? WHERE id=?", (result, action_id, iid)
         )
-        store.queue_response(db, db.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone())
+        if queued:
+            store.managed.queue(db, case, run, action_id, ip, owner, now, intent=row)
+            store.managed.lifecycle_event(
+                db,
+                {"id": iid, "case_id": case["id"], "action_id": action_id, "source_ip": ip},
+                "response.queued",
+                result,
+                now,
+            )
+        else:
+            store.queue_response(db, db.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone())
         db.execute("UPDATE thehive_sync SET available=0 WHERE case_id=?", (case["id"],))
         store.audit(owner, "response." + decision, case["id"], result, db=db)
         store.audit(owner, "copilot.confirmed", iid, row["policy"], db=db)

@@ -9,6 +9,7 @@ from .adapters.wazuh import normalize
 from .managed_response import LOCAL_ONLY_AVAILABLE
 from .managed_response import MODE as MANAGED_MODE
 from .migrations import migrate
+from .pfsense_broker import LIVE_MODE
 from .virustotal import public_ips, sha256_values
 from .wazuh_retrieval import PROMPT_VERSION as INDEXER_PROMPT_VERSION
 
@@ -262,6 +263,8 @@ class Store:
         }
         if simulated:
             event.update(simulated=True, traffic_verified=False)
+        elif action["mode"] == LIVE_MODE:
+            event.update(traffic_verified=False)
         db.execute(
             """INSERT OR IGNORE INTO shuffle_outbox(id,action_id,case_id,payload,status,available)
                VALUES(?,?,?,?,?,?)""",
@@ -279,7 +282,7 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             recovering = db.execute(
-                "SELECT id FROM actions WHERE result='executing' AND mode!='managed-simulation'"
+                "SELECT id FROM actions WHERE result='executing' AND mode NOT IN ('managed-simulation','pfsense')"
                 + (" AND (lease_until IS NULL OR lease_until<?)" if stale_only else ""),
                 (time.time(),) if stale_only else (),
             ).fetchall()
@@ -289,7 +292,7 @@ class Store:
                     (time.time(),),
                 )
                 db.execute(
-                    "UPDATE actions SET result='action_unknown' WHERE result='executing' AND mode!='managed-simulation' AND (lease_until IS NULL OR lease_until<?)",
+                    "UPDATE actions SET result='action_unknown' WHERE result='executing' AND mode NOT IN ('managed-simulation','pfsense') AND (lease_until IS NULL OR lease_until<?)",
                     (time.time(),),
                 )
             else:
@@ -297,7 +300,7 @@ class Store:
                     "UPDATE cases SET status='action_unknown' WHERE status='executing' AND NOT EXISTS(SELECT 1 FROM managed_block_leases l WHERE l.case_id=cases.id AND l.run_id=cases.latest_run_id)"
                 )
                 db.execute(
-                    "UPDATE actions SET result='action_unknown' WHERE result='executing' AND mode!='managed-simulation'"
+                    "UPDATE actions SET result='action_unknown' WHERE result='executing' AND mode NOT IN ('managed-simulation','pfsense')"
                 )
             for row in recovering:
                 action = db.execute("SELECT * FROM actions WHERE id=?", (row["id"],)).fetchone()

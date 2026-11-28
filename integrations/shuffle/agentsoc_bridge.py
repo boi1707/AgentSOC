@@ -70,11 +70,12 @@ def callback_request(update, secret, *, language="en", now=None):
 
 def notification_text(event):
     """Plain Telegram text; do not enable Markdown/HTML parsing of incident content."""
-    if event["event"] == "response.completed":
+    if event["event"].startswith("response."):
         return (
             f"AgentSOC {event['case_id']}\nDecision: {event['decision']}\n"
             f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
             f"Event: {event['event_id']}"
+            + ("\nTraffic enforcement: not independently verified." if event["mode"] == "pfsense" else "")
         )
     p = event["proposal"]
     text = (
@@ -198,17 +199,20 @@ def query_text(result):
     if "copilot_action" in result:
         action = result["copilot_action"]
         if action["status"] != "prepared":
-            return f"Intent {action['id']}: {action['status']}; dry-run; blocked=false"
+            return f"Intent {action['id']}: {action['status']}; {action['mode']}; blocked=false" + (
+                "; traffic enforcement not independently verified" if action["mode"] == "pfsense" else ""
+            )
         decision = result.get("confirmation_decision")
         commands = [decision] if decision in {"approve", "reject"} else ["approve", "reject"]
         suffix = "\n" + "\n".join(f"/confirm {action['id']} {choice}" for choice in commands)
         details = (
-            f"Intent {action['id']} · {action['approval_policy']} · dry-run\n"
+            f"Intent {action['id']} · {action['approval_policy']} · {action['mode']}\n"
             f"Incident {action['case_id']} · run {action['run_id']}\n"
             f"Source: {action['target']} · Verdict: {action['original_judge_verdict']}\n"
             f"Evidence: {', '.join(action['evidence_ids'])}\n"
             f"Gaps: {'; '.join(action['evidence_gaps'])}\n"
-            f"Justification: {action['justification']}\n"
+            + (f"Firewall: {action['firewall_identity']}\n" if action.get("firewall_identity") else "")
+            + f"Justification: {action['justification']}\n"
             f"Expires (Unix): {action['expires']} · duration {action['ttl']} seconds\n"
         )
         return details[: 3500 - len(suffix)].rstrip() + suffix

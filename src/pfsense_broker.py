@@ -3,7 +3,9 @@
 import json
 import re
 import ssl
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,6 +22,12 @@ _ID = re.compile(r"[a-f0-9]{32}")
 _IDENTITY = re.compile(r"[a-zA-Z0-9_-]{8,64}")
 _LAB_PEER = "10.8.0.5"
 _LIMIT = 4096
+LIVE_MODE = "pfsense"
+PROBE_ID = "0" * 32
+
+
+class BrokerReconciliation(PermanentMutation):
+    """The broker cannot establish safe ownership or table identity."""
 
 
 @dataclass(frozen=True)
@@ -30,33 +38,35 @@ class LeaseObservation:
     suspended: bool
     lease_status: str | None
     expiry: int | None
+    admission: int | None = None
 
 
 class LeaseBrokerClient:
-    def __init__(self, origin, identity, *, ca_file, certificate_file, key_file, transport=None):
-        target = urlsplit(origin)
-        try:
-            port = target.port
-        except ValueError:
-            raise ValueError("Invalid broker HTTPS origin") from None
-        if (
-            target.scheme != "https"
-            or target.hostname != _LAB_PEER
-            or not port
-            or target.netloc != f"{_LAB_PEER}:{port}"
-            or target.path not in {"", "/"}
-            or target.query
-            or target.fragment
-            or port == 443
-        ):
-            raise ValueError("Broker requires a dedicated private HTTPS listener")
+    def __init__(
+        self, origin, identity, *, ca_file, certificate_file, key_file, ruleset=None, transport=None
+    ):
+        validate_origin(origin)
         if not _IDENTITY.fullmatch(identity):
             raise ValueError("Invalid broker identity")
         tls = ssl.create_default_context(cafile=ca_file)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(certificate_file, key_file)
         self.origin, self.identity = origin.rstrip("/"), identity
+        self.ruleset = ruleset
         self._tls, self._transport = tls, transport
+
+    @classmethod
+    def from_settings(cls, settings, *, transport=None):
+        proof = broker_acceptance(settings, current=False)
+        return cls(
+            settings.pfsense_broker_url,
+            proof["identity"],
+            ruleset=proof["ruleset_sha256"],
+            ca_file=settings.pfsense_broker_ca_file,
+            certificate_file=settings.pfsense_broker_cert_file,
+            key_file=settings.pfsense_broker_key_file,
+            transport=transport,
+        )
 
     def observe(self, lease_id, source):
         return self._call("observe", lease_id, source)
@@ -104,6 +114,14 @@ class LeaseBrokerClient:
                 if response.status_code == 409:
                     if payload.get("reason") == "revision_conflict":
                         raise RetryableMutation
+                    if payload.get("reason") in {
+                        "ownership_reconciliation_required",
+                        "externally_owned_membership",
+                        "ruleset_identity_drift",
+                        "runtime_table_missing",
+                        "unexpected_table_membership",
+                    }:
+                        raise BrokerReconciliation
                     raise PermanentMutation
                 return self._parse(payload, lease_id, source, operation, fields)
         except (httpx.HTTPError, ValueError, TypeError):
@@ -114,6 +132,7 @@ class LeaseBrokerClient:
     def _parse(self, data, lease_id, source, operation, fields):
         if (
             data.get("firewall_identity") != self.identity
+            or (self.ruleset is not None and data.get("ruleset_sha256") != self.ruleset)
             or data.get("table") != PFSENSE_ALIAS
             or data.get("source") != source
             or data.get("traffic_verified") is not False
@@ -127,7 +146,7 @@ class LeaseBrokerClient:
         if record is None:
             if operation != "observe":
                 raise UnknownMutation
-            status, expiry = None, None
+            status, expiry, admission = None, None, None
         else:
             if (
                 not isinstance(record, dict)
@@ -142,7 +161,67 @@ class LeaseBrokerClient:
                 raise UnknownMutation
             if operation == "revoke" and record["status"] != "revoked":
                 raise UnknownMutation
-            status, expiry = record["status"], record["expires"]
+            status, expiry, admission = record["status"], record["expires"], record["admission"]
         return LeaseObservation(
-            data["revision"], data["runtime_member"], data["owned"], data["suspended"], status, expiry
+            data["revision"],
+            data["runtime_member"],
+            data["owned"],
+            data["suspended"],
+            status,
+            expiry,
+            admission,
         )
+
+
+def validate_origin(origin):
+    try:
+        target = urlsplit(origin)
+        port = target.port
+        if (
+            target.scheme == "https"
+            and port
+            and port != 443
+            and target.netloc == f"{_LAB_PEER}:{port}"
+            and target.path in {"", "/"}
+            and not target.query
+            and not target.fragment
+        ):
+            return
+    except ValueError:
+        pass
+    raise ValueError("Broker requires a dedicated private HTTPS listener")
+
+
+def broker_acceptance(settings, *, current=True):
+    """Operator attestation is separate from network reachability and worker readiness."""
+    validate_origin(settings.pfsense_broker_url)
+    try:
+        with Path(settings.pfsense_broker_acceptance_file).open("rb") as source:
+            raw = source.read(_LIMIT + 1)
+        if len(raw) > _LIMIT:
+            raise ValueError
+        proof = json.loads(raw)
+        if (
+            not isinstance(proof, dict)
+            or proof.get("exclusive_writer_verified") is not True
+            or proof.get("staging_acceptance_verified") is not True
+            or proof.get("origin") != settings.pfsense_broker_url
+            or not _IDENTITY.fullmatch(proof.get("identity", ""))
+            or not re.fullmatch(r"[a-f0-9]{64}", proof.get("ruleset_sha256", ""))
+            or type(proof.get("valid_until")) is not int
+            or (current and proof["valid_until"] <= time.time())
+        ):
+            raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise ValueError("A valid independent pfSense broker acceptance file is required") from None
+    return proof
+
+
+def enforcement_status(store):
+    managed = store.managed
+    if managed and managed.mode == LIVE_MODE and managed.accepting:
+        with store.connect() as db:
+            if managed.broker_ready(db):
+                return {"live_available": True, "reason": None}
+        return {"live_available": False, "reason": "broker_worker_not_ready"}
+    return {"live_available": False, "reason": "no_verified_write_transport"}

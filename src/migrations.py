@@ -199,4 +199,16 @@ def _apply(db, *, host_ips=None):
     for statement in COPILOT_SCHEMA:
         db.execute(statement)
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(5,?)", (time.time(),))
+    intent_columns = {row[1] for row in db.execute("PRAGMA table_info(assistant_action_intents)")}
+    for column, definition in {
+        "mode": "TEXT NOT NULL DEFAULT 'dry-run'",
+        "firewall_identity": "TEXT",
+        "firewall_ruleset": "TEXT",
+    }.items():
+        if column not in intent_columns:
+            db.execute(f"ALTER TABLE assistant_action_intents ADD COLUMN {column} {definition}")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS pfsense_broker_readiness(identity TEXT PRIMARY KEY,ruleset TEXT NOT NULL,ready_until REAL NOT NULL)"
+    )
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(6,?)", (time.time(),))
     db.commit()

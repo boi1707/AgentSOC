@@ -22,11 +22,6 @@ PFSENSE_PROTECTED = ("10.8.0.0/24", "172.22.50.0/24", "192.168.119.0/24", "10.10
 PFSENSE_WRITE_BLOCKER = "no_verified_write_transport"
 
 
-def pfsense_enforcement_status():
-    """Report the capability of this build without probing the firewall."""
-    return {"live_available": False, "reason": PFSENSE_WRITE_BLOCKER}
-
-
 @dataclass(frozen=True)
 class BlockPlan:
     proposal_id: str

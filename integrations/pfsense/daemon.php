@@ -104,6 +104,7 @@ while (true) {
         $result = $broker->request(receive($client));
         $reply = ['status' => 200, 'data' => $result + [
             'firewall_identity' => $id, 'table' => TABLE, 'source' => SOURCE,
+            'ruleset_sha256' => $config['ruleset_sha256'],
         ]];
     } catch (Rejected $error) {
         $reply = ['status' => $error->status, 'reason' => $error->reason];

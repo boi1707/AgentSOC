@@ -1937,10 +1937,14 @@ function SystemPage() {
                   <dd>
                     <Badge value={d.response_mode} />
                   </dd>
-                  {d.pfsense_enforcement?.live_available === false && (
+                  {d.pfsense_enforcement && (
                     <>
                       <dt>{t("pfSense live enforcement")}</dt>
-                      <dd>{t("Unavailable · read-only diagnostics")}</dd>
+                      <dd>
+                        {d.pfsense_enforcement.live_available
+                          ? t("Ready for authorized Copilot approvals")
+                          : t("Unavailable · read-only diagnostics")}
+                      </dd>
                     </>
                   )}
                   <dt>{t("Demo isolation")}</dt>

@@ -188,6 +188,9 @@ final class LeaseBroker {
             throw new Rejected('invalid_lease_scope', 400);
         }
         $id = $request['id'];
+        if ($id === str_repeat('0', 32) && $operation !== 'observe') {
+            throw new Rejected('invalid_lease_scope', 400);
+        }
         $state = $this->reconcile();
         $existing = $this->lease($id);
         if ($operation === 'observe') {

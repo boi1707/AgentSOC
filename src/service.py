@@ -11,6 +11,7 @@ from .anon import Anon
 from .incident import Grouper
 from .llm import LLM
 from .managed_response import MODE, ManagedResponse
+from .pfsense_broker import LIVE_MODE, LeaseBrokerClient, broker_acceptance
 from .shuffle import deliver_pending
 from .storage import Store
 from .thehive import sync_pending
@@ -23,13 +24,34 @@ log = logging.getLogger("agentsoc.service")
 
 
 class Service:
-    def __init__(self, settings, *, managed_transport=None, managed_clock=time.time, indexer_transport=None):
+    def __init__(
+        self,
+        settings,
+        *,
+        managed_transport=None,
+        managed_clock=time.time,
+        indexer_transport=None,
+        broker_worker=False,
+        broker_http_transport=None,
+    ):
         self.settings = settings
         self.store = Store(settings.db, host_ips=settings.host_ips)
         if managed_transport is not None:
             if settings.response_mode != "dry-run" or settings.pfsense_live_enabled or settings.demo:
                 raise ValueError("Managed simulation requires a non-demo dry-run configuration")
             self.store.managed = ManagedResponse(self.store, settings, managed_transport, clock=managed_clock)
+        elif settings.pfsense_broker_url or settings.response_mode == LIVE_MODE:
+            proof = broker_acceptance(
+                settings, current=settings.response_mode == LIVE_MODE and settings.pfsense_live_enabled
+            )
+            broker = (
+                LeaseBrokerClient.from_settings(settings, transport=broker_http_transport)
+                if broker_worker
+                else None
+            )
+            self.store.managed = ManagedResponse(
+                self.store, settings, broker, clock=managed_clock, proof=proof
+            )
         self.llm = LLM(settings, self.store)
         self.indexer_transport = indexer_transport
         self.owner = uuid.uuid4().hex
@@ -45,8 +67,8 @@ class Service:
             with self.store.connect() as db:
                 unresolved = db.execute(
                     """SELECT count(*) FROM managed_block_leases l JOIN actions a ON a.id=l.action_id
-                       WHERE a.mode=? AND (l.next_retry_at>=0 OR a.result='unblock_failed')""",
-                    (MODE,),
+                    WHERE a.mode IN (?,?) AND (l.next_retry_at>=0 OR a.result IN ('unblock_failed','reconciliation_required'))""",
+                    (MODE, LIVE_MODE),
                 ).fetchone()[0]
             if unresolved:
                 log.warning("managed.execution_unavailable", extra={"details": {"unresolved": unresolved}})

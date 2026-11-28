@@ -1,0 +1,19 @@
+[global]
+pid = /var/run/agentsoc-broker-fpm.pid
+error_log = /var/log/agentsoc-broker-fpm.log
+daemonize = no
+
+[agentsoc-broker]
+user = agentsoc_https
+group = agentsoc_broker
+listen = /var/run/agentsoc-broker-fpm.sock
+listen.owner = agentsoc_https
+listen.group = agentsoc_broker
+listen.mode = 0660
+pm = static
+pm.max_children = 2
+clear_env = yes
+security.limit_extensions = .php
+request_terminate_timeout = 11s
+php_admin_flag[display_errors] = off
+php_admin_flag[log_errors] = on

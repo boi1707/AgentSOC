@@ -92,19 +92,18 @@ and [PF table inspection and flush](https://github.com/pfrest/pfSense-pkg-RESTAP
 
 ### Copilot live-response gate
 
-The Copilot relies on the same control plane as the existing worker. Standard and manual analyst
-confirmations currently produce dry-run records. The managed worker lifecycle in this repository is
-exercised with injected deterministic transports. API startup and worker startup reject both
-`RESPONSE_MODE=pfsense` and `PFSENSE_LIVE_ENABLED=1` before constructing the service. The
-`/health` and authenticated `/api/v1/system` responses expose
-`pfsense_enforcement: { "live_available": false, "reason": "no_verified_write_transport" }`.
-System health in Web and signed Telegram `/status` report the same limitation. These status
-checks do not contact the firewall.
+The Copilot uses the existing managed worker for standard and manual analyst approval. Dry-run
+remains the default. Live admission requires both explicit flags, a current independent operator
+attestation, trusted live received evidence and recent worker verification of the broker's
+identity and ruleset. The API queues only the approved intent, and the worker alone holds mTLS
+credentials. The `/health` and authenticated `/api/v1/system` responses expose the current
+`pfsense_enforcement` availability without probing the firewall from the web process.
 
 Keep `LLM_MODE=live`, `RESPONSE_MODE=dry-run` and `PFSENSE_LIVE_ENABLED=0` in production.
 For diagnostics, retain the dedicated credential with only the three GET privileges above,
 managed alias identity, verified TLS hostname and CA, and existing protected network/lab scope.
-The current build requires no firewall writer privileges and no database migration for this gate.
+The existing pfREST adapter remains read-only. Migration v6 adds broker readiness and binds
+execution mode and firewall identity to durable Copilot intents.
 
 An authorized lab operator can establish the next gate by recording the installed pfSense and
 pfREST versions, package revision and a sanitized installed OpenAPI schema. A release label or
