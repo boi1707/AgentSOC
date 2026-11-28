@@ -1,0 +1,38 @@
+# Optional isolated staging overlay. The normal Compose file hard-codes dry-run.
+x-acceptance-mount: &acceptance-mount
+  type: bind
+  source: ${STAGING_BROKER_ACCEPTANCE_FILE:?set the reviewed staging acceptance file}
+  target: /run/agentsoc-broker/acceptance.json
+  read_only: true
+
+x-staging-data: &staging-data
+  type: bind
+  source: ${STAGING_AGENTSOC_DATA:?set a dedicated disposable staging data directory}
+  target: /app/data
+
+x-broker-env: &broker-env
+  RESPONSE_MODE: ${STAGING_RESPONSE_MODE:-dry-run}
+  PFSENSE_LIVE_ENABLED: ${STAGING_PFSENSE_LIVE_ENABLED:-0}
+  PFSENSE_BROKER_URL: ${STAGING_PFSENSE_BROKER_URL:?set the dedicated WireGuard mTLS origin}
+  PFSENSE_BROKER_ACCEPTANCE_FILE: /run/agentsoc-broker/acceptance.json
+
+services:
+  agentsoc-backend:
+    environment:
+      <<: *broker-env
+    volumes:
+      - *staging-data
+      - *acceptance-mount
+  agentsoc-worker:
+    environment:
+      <<: *broker-env
+      PFSENSE_BROKER_CA_FILE: /run/agentsoc-broker-tls/ca.crt
+      PFSENSE_BROKER_CERT_FILE: /run/agentsoc-broker-tls/client.crt
+      PFSENSE_BROKER_KEY_FILE: /run/agentsoc-broker-tls/client.key
+    volumes:
+      - *staging-data
+      - *acceptance-mount
+      - type: bind
+        source: ${STAGING_BROKER_CLIENT_TLS_DIR:?set the worker-only TLS directory}
+        target: /run/agentsoc-broker-tls
+        read_only: true

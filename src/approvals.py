@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from . import response
 from .managed_response import MODE as MANAGED_MODE
+from .pfsense_broker import LIVE_MODE
 
 
 def validate(case, run, expected_run, decision, settings, *, now=None):
@@ -33,8 +34,10 @@ def proposal(store, settings, case, *, run=None):
     created = (run.get("finished") or run["created"]) if run else case["created"]
     target, eligible, reason = None, False, None
     managed = store.managed
-    simulation = managed is not None and managed.accepting
+    simulation = managed is not None and managed.mode == MANAGED_MODE and managed.accepting
     try:
+        if settings.response_mode == LIVE_MODE:
+            raise HTTPException(409, "Live response requires an explicit Copilot intent")
         target = validate(
             case, run, case["latest_run_id"], "approve", settings, now=managed.clock() if simulation else None
         )
@@ -72,6 +75,8 @@ def decide(store, settings, cid, decision, run_id, actor, *, authenticated=False
 
 
 def _decide(store, settings, cid, decision, run_id, actor, *, authenticated):
+    if settings.response_mode == LIVE_MODE or settings.pfsense_live_enabled:
+        raise HTTPException(409, "Live response requires an explicit Copilot intent")
     if decision not in {"approve", "reject"}:
         raise HTTPException(422, "Invalid decision")
     case = store.get(cid)

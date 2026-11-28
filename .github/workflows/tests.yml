@@ -71,3 +71,19 @@ jobs:
         working-directory: frontend
       - run: npx playwright install --with-deps chromium && npm run test:e2e
         working-directory: frontend
+  lease-broker:
+    name: PHP lease broker (fake PF)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y php8.3-cli php8.3-sqlite3
+      - run: |
+          for source in integrations/pfsense/*.php; do php8.3 -l "$source" || exit; done
+          sh -n integrations/pfsense/agentsoc_lease_broker
+          sh -n integrations/pfsense/appliance-preflight.sh
+          php8.3 integrations/pfsense/test_lease_broker.php
+      - run: python -m pip install -r requirements-dev.lock
+      - run: AGENTSOC_TEST_PHP=php8.3 python -m pytest -q tests/test_live_copilot_broker.py

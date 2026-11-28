@@ -27,7 +27,7 @@ def main():
     settings.validate()
     settings.log_component = "worker"
     configure_logging(settings)
-    service = Service(settings)
+    service = Service(settings, broker_worker=True)
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stop.set())

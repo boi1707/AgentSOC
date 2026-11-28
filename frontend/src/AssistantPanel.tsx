@@ -68,6 +68,7 @@ type ResponseIntent = {
   approval_policy: string;
   status: string;
   mode: string;
+  firewall_identity?: string | null;
   expires: number;
   ttl: number;
   justification: string;
@@ -803,9 +804,19 @@ export function AssistantPanel({
                 <p>{item.evidence_gaps.join(" · ")}</p>
                 {item.justification && <p>{item.justification}</p>}
                 <p>
-                  {item.mode} · {item.status} · {item.ttl / 3600}h ·{" "}
+                  {item.mode} · {t(item.status)} · {item.ttl / 3600}h ·{" "}
                   {new Date(item.expires * 1000).toLocaleString(language)}
                 </p>
+                {item.firewall_identity && (
+                  <p>
+                    {label("Firewall", "Tường lửa")}{" "}
+                    <code>{item.firewall_identity}</code> ·{" "}
+                    {label(
+                      "Traffic enforcement not independently verified",
+                      "Chưa xác minh lưu lượng độc lập",
+                    )}
+                  </p>
+                )}
                 {canDecide &&
                   item.status === "prepared" &&
                   !current.thread.archived && (

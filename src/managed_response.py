@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import auth, response
+from .pfsense_broker import LIVE_MODE, PROBE_ID, BrokerReconciliation, broker_acceptance
 from .response_adapters import (
     PFSENSE_ALIAS,
     ManagedTransport,
@@ -61,17 +62,71 @@ def exclusive_worker(database):
 
 
 class ManagedResponse:
-    def __init__(self, store, settings, transport: ManagedTransport, *, clock=time.time, enabled=True):
+    def __init__(
+        self,
+        store,
+        settings,
+        transport: ManagedTransport | None,
+        *,
+        clock=time.time,
+        enabled=True,
+        proof=None,
+    ):
         self.store = store
         self.settings = settings
         self.transport = transport
-        self.identity = transport.identity
+        self.mode = LIVE_MODE if proof else MODE
+        self.identity = proof["identity"] if proof else transport.identity
+        self.ruleset = proof["ruleset_sha256"] if proof else None
+        self.probe_after = 0
         self.clock = clock
         self.enabled = enabled
 
     @property
     def accepting(self):
+        if self.mode == LIVE_MODE:
+            if not (
+                self.enabled
+                and not self.settings.demo
+                and self.settings.llm_mode == "live"
+                and self.settings.response_mode == LIVE_MODE
+                and self.settings.pfsense_live_enabled
+            ):
+                return False
+            try:
+                proof = broker_acceptance(self.settings)
+            except ValueError:
+                return False
+            return proof["identity"] == self.identity and proof["ruleset_sha256"] == self.ruleset
         return self.enabled and not self.settings.demo and self.settings.response_mode == "dry-run"
+
+    def broker_ready(self, db):
+        return bool(
+            db.execute(
+                "SELECT 1 FROM pfsense_broker_readiness WHERE identity=? AND ruleset=? AND ready_until>?",
+                (self.identity, self.ruleset, self.clock()),
+            ).fetchone()
+        )
+
+    def probe_broker(self):
+        now = self.clock()
+        if now < self.probe_after:
+            return
+        self.probe_after = now + 8
+        valid_until = 0
+        if self.accepting:
+            try:
+                observed = self.transport.observe(PROBE_ID, "10.100.27.10")
+                if not observed.suspended and observed.lease_status is None:
+                    valid_until = now + 20
+            except (PermanentMutation, RetryableMutation, UnknownMutation):
+                pass
+        with self.store.connect() as db:
+            db.execute(
+                """INSERT INTO pfsense_broker_readiness VALUES(?,?,?) ON CONFLICT(identity)
+                   DO UPDATE SET ruleset=excluded.ruleset,ready_until=excluded.ready_until""",
+                (self.identity, self.ruleset, valid_until),
+            )
 
     @staticmethod
     def authorized(db, actor):
@@ -133,6 +188,32 @@ class ManagedResponse:
         ):
             return False
         case = self.store.decode(case_row)
+        if self.mode == LIVE_MODE:
+            from fastapi import HTTPException
+
+            from .copilot_actions import live_policy_evidence
+
+            intent = db.execute(
+                "SELECT * FROM assistant_action_intents WHERE id=? AND action_id=? AND run_id=?",
+                (lease["proposal_id"], lease["action_id"], lease["run_id"]),
+            ).fetchone()
+            if (
+                not intent
+                or intent["ttl"] > self.settings.pfsense_block_ttl
+                or intent["firewall_identity"] != self.identity
+                or intent["firewall_ruleset"] != self.ruleset
+            ):
+                return False
+            try:
+                target, evidence = live_policy_evidence(db, case, dict(run), self.settings, intent["policy"])
+                return (
+                    target == lease["source_ip"] == intent["target"]
+                    and evidence == json.loads(intent["evidence"])
+                    and case["verdict"]["verdict"] == intent["judge"]
+                    and (intent["policy"] != "manual_analyst" or len(intent["justification"]) >= 8)
+                )
+            except (HTTPException, ValueError, KeyError, TypeError):
+                return False
         try:
             ip = response.candidate(case, self.settings)
             self.validate_evidence(db, case, run, ip)
@@ -140,16 +221,18 @@ class ManagedResponse:
             return False
         return ip == lease["source_ip"]
 
-    def queue(self, db, case, run, action_id, ip, actor, now):
+    def queue(self, db, case, run, action_id, ip, actor, now, *, intent=None):
         activation_deadline = min(now + 300, run["finished"] + self.settings.proposal_ttl)
+        if intent:
+            activation_deadline = int(min(activation_deadline, now + intent["ttl"], intent["expires"]))
         db.execute(
             """INSERT INTO managed_block_leases(
                   id,proposal_id,run_id,case_id,action_id,firewall_identity,alias_identity,source_ip,
                   approved_by,created_at,desired_state,next_retry_at,activation_deadline,block_ttl_seconds
                ) VALUES(?,?,?,?,?,?,?,?,?,?,'present',?,?,?)""",
             (
-                uuid.uuid4().hex,
-                run["id"],
+                intent["id"] if intent else uuid.uuid4().hex,
+                intent["id"] if intent else run["id"],
                 run["id"],
                 case["id"],
                 action_id,
@@ -160,15 +243,19 @@ class ManagedResponse:
                 now,
                 now,
                 activation_deadline,
-                self.settings.pfsense_block_ttl,
+                intent["ttl"] if intent else self.settings.pfsense_block_ttl,
             ),
         )
 
     def tick(self):
         """Process one response independently of potentially long analysis cycles."""
+        if self.transport is None:
+            return False
         with exclusive_worker(self.store.path) as acquired:
             if not acquired:
                 return False
+            if self.mode == LIVE_MODE:
+                self.probe_broker()
             lease = self.claim()
             if not lease:
                 return False
@@ -180,18 +267,42 @@ class ManagedResponse:
 
     def process(self, lease):
         try:
+            if self.mode == LIVE_MODE:
+                if lease["desired_state"] == "present":
+                    self.activate_broker(lease)
+                else:
+                    self.remove_broker(lease)
+                return
             if lease["desired_state"] == "present":
                 self.activate(lease)
             else:
                 self.remove(lease)
+        except BrokerReconciliation:
+            self.quarantine(lease)
         except UnsafeObservation:
-            self.failure(lease, "unexpected_firewall_state", permanent=True)
+            if self.mode == LIVE_MODE:
+                self.quarantine(lease)
+            else:
+                self.failure(lease, "unexpected_firewall_state", permanent=True)
         except PermanentMutation:
             self.failure(lease, "permanent_failure", permanent=True)
         except RetryableMutation:
             self.failure(lease, "retryable_failure")
         except (UnknownMutation, TimeoutError):
             self.failure(lease, "action_unknown")
+
+    def quarantine(self, lease):
+        now = self.clock()
+        status = "reconciliation_required"
+        with self.owned_transaction(lease) as db:
+            db.execute(
+                "UPDATE managed_block_leases SET observed_state='unknown',next_retry_at=-1,last_error=? WHERE id=?",
+                (status, lease["id"]),
+            )
+            self.stage(db, lease, status, completed_at=now)
+            self.lifecycle_event(db, lease, "response.reconciliation_required", status, now)
+            self.release(db, lease)
+        log.warning("managed.reconciliation_required", extra={"case_id": lease["case_id"]})
 
     @staticmethod
     def activation_limit(lease):
@@ -252,7 +363,7 @@ class ManagedResponse:
                 {
                     "identity": self.identity,
                     "alias": PFSENSE_ALIAS,
-                    "mode": MODE,
+                    "mode": self.mode,
                     "now": now,
                     "disabled": not self.accepting,
                 },
@@ -298,6 +409,11 @@ class ManagedResponse:
             (status, lease["case_id"], lease["run_id"]),
         )
         self.store.audit("managed-worker", "response.managed", lease["case_id"], status, db=db)
+        if self.mode == LIVE_MODE:
+            db.execute(
+                "UPDATE assistant_action_intents SET status=? WHERE action_id=?", (status, lease["action_id"])
+            )
+            db.execute("UPDATE thehive_sync SET available=0 WHERE case_id=?", (lease["case_id"],))
 
     def start_cleanup(self, db, lease, now, *, expired=False):
         db.execute(
@@ -386,6 +502,78 @@ class ManagedResponse:
             self.stage(db, lease, "runtime_block_verified", "simulated_runtime_verified", completed_at=now)
             self.completed_event(db, lease)
             self.release(db, lease)
+
+    def activate_broker(self, lease):
+        deadline = min(lease["activation_deadline"], lease["execution_lease_until"])
+        admission = int(lease["activation_deadline"])
+        expiry = int(lease["created_at"]) + lease["block_ttl_seconds"]
+        self.check_activation(lease, deadline)
+        broker = self.transport
+        identity = lease["id"]
+        target = lease["source_ip"]
+        observed = broker.observe(identity, target)
+        if observed.suspended:
+            raise PermanentMutation
+        if observed.lease_status is None:
+            with self.owned_transaction(lease) as db:
+                self.check_activation(lease, deadline, db=db)
+                db.execute(
+                    "UPDATE managed_block_leases SET ownership_marker=? WHERE id=?", (identity, identity)
+                )
+                lease["ownership_marker"] = identity
+            self.check_activation(lease, deadline)
+            observed = broker.create(
+                identity, target, revision=observed.revision, admission=admission, expires=expiry
+            )
+        if (
+            lease["ownership_marker"] != identity
+            or observed.lease_status != "eligible"
+            or observed.expiry != expiry
+            or observed.admission != admission
+            or not observed.runtime_member
+            or not observed.owned
+        ):
+            raise UnknownMutation
+        with self.owned_transaction(lease) as db:
+            self.check_activation(lease, deadline, db=db)
+            now = self.clock()
+            if now >= expiry:
+                raise UnknownMutation
+            db.execute(
+                """UPDATE managed_block_leases
+                   SET activated_at=?,expires_at=?,next_retry_at=?,observed_state='present',
+                       ownership='managed',last_verified_at=?,last_error=NULL,attempts=0 WHERE id=?""",
+                (now, expiry, expiry, now, identity),
+            )
+            self.stage(db, lease, "runtime_block_verified", "runtime_verified", completed_at=now)
+            self.completed_event(db, lease)
+            self.release(db, lease)
+
+    def remove_broker(self, lease):
+        if lease.get("skip_cleanup"):
+            with self.owned_transaction(lease) as db:
+                self.release(db, lease)
+            return
+        deadline = lease["execution_lease_until"]
+        self.check_cleanup(lease, deadline)
+        broker = self.transport
+        identity = lease["id"]
+        target = lease["source_ip"]
+        observed = broker.observe(identity, target)
+        if observed.lease_status == "eligible":
+            if lease.get("read_only_reconciliation") or lease["ownership_marker"] != identity:
+                raise UnknownMutation
+            self.check_cleanup(lease, deadline)
+            observed = broker.revoke(identity, target, revision=observed.revision)
+        if observed.lease_status not in {None, "expired", "revoked"}:
+            raise UnknownMutation
+        with self.owned_transaction(lease) as db:
+            if observed.runtime_member:
+                if not observed.owned:
+                    raise UnknownMutation
+                self.finish_cleanup(db, lease, "unblock_retained", "present")
+            else:
+                self.finish_cleanup(db, lease, "runtime_unblock_verified", "absent")
 
     def remove(self, lease):
         if lease.get("skip_cleanup"):
@@ -483,13 +671,23 @@ class ManagedResponse:
             return
         if not self.accepting or not self.still_eligible(db, lease):
             raise PermanentMutation
+        if self.mode == LIVE_MODE and not self.broker_ready(db):
+            raise RetryableMutation
         self.check_identity(lease)
         self.check_deadline(deadline)
 
     def check_cleanup(self, lease, deadline):
-        with self.owned_transaction(lease):
+        with self.owned_transaction(lease) as db:
             self.check_identity(lease)
             self.check_deadline(deadline)
+            if (
+                self.mode == LIVE_MODE
+                and not db.execute(
+                    "SELECT 1 FROM assistant_action_intents WHERE id=? AND firewall_identity=? AND firewall_ruleset=?",
+                    (lease["proposal_id"], self.identity, self.ruleset),
+                ).fetchone()
+            ):
+                raise UnsafeObservation
 
     def finish_cleanup(self, db, lease, status, observed):
         now = self.clock()
@@ -498,7 +696,11 @@ class ManagedResponse:
                last_error=NULL,attempts=0 WHERE id=?""",
             (observed, now, lease["id"]),
         )
-        verification = "simulated_runtime_verified" if observed == "absent" else "not_verified"
+        verification = (
+            ("runtime_verified" if self.mode == LIVE_MODE else "simulated_runtime_verified")
+            if observed == "absent"
+            else "not_verified"
+        )
         self.stage(db, lease, status, verification, completed_at=now)
         self.lifecycle_event(db, lease, "response.unblock.completed", status, now, verification)
         self.release(db, lease)
@@ -542,8 +744,7 @@ class ManagedResponse:
         action = db.execute("SELECT * FROM actions WHERE id=?", (lease["action_id"],)).fetchone()
         self.store.queue_response(db, action)
 
-    @staticmethod
-    def lifecycle_event(db, lease, name, status, now, verification="not_verified"):
+    def lifecycle_event(self, db, lease, name, status, now, verification="not_verified"):
         event_id = f"{lease['id']}:{name}"
         payload = {
             "schema_version": 1,
@@ -553,8 +754,8 @@ class ManagedResponse:
             "action_id": lease["action_id"],
             "ip": lease["source_ip"],
             "decision": "approve",
-            "mode": MODE,
-            "simulated": True,
+            "mode": self.mode,
+            "simulated": self.mode == MODE,
             "blocked": False,
             "traffic_verified": False,
             "status": status,
@@ -563,6 +764,12 @@ class ManagedResponse:
         }
         db.execute(
             """INSERT OR IGNORE INTO notification_outbox(id,case_id,payload,status,available)
-               VALUES(?,?,?,'local_only',?)""",
-            (event_id, lease["case_id"], json.dumps(payload), LOCAL_ONLY_AVAILABLE),
+               VALUES(?,?,?,?,?)""",
+            (
+                event_id,
+                lease["case_id"],
+                json.dumps(payload),
+                "local_only" if self.mode == MODE else "pending",
+                LOCAL_ONLY_AVAILABLE if self.mode == MODE else 0,
+            ),
         )

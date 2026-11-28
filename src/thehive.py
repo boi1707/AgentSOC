@@ -30,6 +30,8 @@ def payload(case, settings):
         "virustotal_hashes": case.get("virustotal_hashes", []),
         "evidence_ids": case["incident"].get("raw_ids", []),
     }
+    if case.get("managed_response"):
+        content["managed_response"] = case["managed_response"]
     restore = case.get("restore", {})
     secrets = (
         *settings.integration_secrets,
@@ -82,7 +84,8 @@ def sync_pending(store, settings, *, transport=None):
         db.execute("BEGIN IMMEDIATE")
         rows = db.execute(
             "SELECT case_id FROM thehive_sync WHERE available<=? AND lease_until<=? "
-            "AND NOT EXISTS(SELECT 1 FROM managed_block_leases l WHERE l.case_id=thehive_sync.case_id) "
+            """AND NOT EXISTS(SELECT 1 FROM managed_block_leases l JOIN actions a ON a.id=l.action_id
+               WHERE l.case_id=thehive_sync.case_id AND a.mode='managed-simulation') """
             "ORDER BY available,case_id LIMIT 1",
             (now, now),
         ).fetchall()
@@ -91,6 +94,14 @@ def sync_pending(store, settings, *, transport=None):
         row = rows[0]
         cid = row["case_id"]
         case = store.decode(db.execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone())
+        action = db.execute(
+            """SELECT a.id,a.run_id,a.mode,a.result,a.verification_status,l.expires_at
+               FROM actions a JOIN managed_block_leases l ON l.action_id=a.id
+               WHERE a.case_id=? AND a.mode='pfsense' ORDER BY a.id DESC LIMIT 1""",
+            (cid,),
+        ).fetchone()
+        if action:
+            case["managed_response"] = {**dict(action), "traffic_verified": False}
         db.execute("UPDATE thehive_sync SET lease_until=? WHERE case_id=?", (lease, cid))
         state = dict(db.execute("SELECT * FROM thehive_sync WHERE case_id=?", (cid,)).fetchone())
     from .integrations import incident_integrations

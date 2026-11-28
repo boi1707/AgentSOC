@@ -69,7 +69,7 @@ def prepare_from_message(store, settings, owner, tid, cid, raw, content, languag
         if not cid:
             return result
         duration = re.search(r"\b(\d{1,4})\s*(?:hours?|gio|h)\b", folded(raw))
-        ttl = int(duration[1]) * 3600 if duration else 86400
+        ttl = int(duration[1]) * 3600 if duration else None
         case = store.get(cid)
         manual = justification and case and case["verdict"].get("verdict") == "review"
         action = prepare(

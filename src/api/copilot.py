@@ -33,7 +33,7 @@ class Prepare(BaseModel):
     incident_id: str | None = Field(default=None, max_length=64)
     policy: str = "standard"
     justification: str = Field(default="", max_length=1000)
-    ttl: int = Field(default=86400, ge=1, le=86400)
+    ttl: int | None = Field(default=None, ge=1, le=86400)
 
 
 class Confirm(BaseModel):

@@ -8,7 +8,13 @@ from urllib.parse import parse_qsl, urlsplit
 
 from dotenv import load_dotenv
 
-from .response_adapters import PFSENSE_ALIAS, PFSENSE_LAB_TARGET, PFSENSE_MAX_TTL, PfSenseAdapter
+from .response_adapters import (
+    PFSENSE_ALIAS,
+    PFSENSE_LAB_TARGET,
+    PFSENSE_MAX_TTL,
+    PFSENSE_WRITE_BLOCKER,
+    PfSenseAdapter,
+)
 
 DEFAULT_PROTECTED_NETWORKS = ("10.8.0.0/24", "192.168.10.0/24", "127.0.0.0/8", "169.254.0.0/16")
 
@@ -69,6 +75,11 @@ class Settings:
     telegram_notify_chats: tuple = ()
     proposal_ttl: int = 86400
     pfsense_live_enabled: bool = False
+    pfsense_broker_url: str = ""
+    pfsense_broker_acceptance_file: str = ""
+    pfsense_broker_ca_file: str = ""
+    pfsense_broker_cert_file: str = ""
+    pfsense_broker_key_file: str = ""
     pfsense_url: str = ""
     pfsense_hostname: str = ""
     pfsense_api_key_file: str = ""
@@ -141,7 +152,12 @@ class Settings:
                 x.strip() for x in os.getenv("TELEGRAM_NOTIFY_CHATS", "").split(",") if x.strip()
             ),
             proposal_ttl=int(os.getenv("PROPOSAL_TTL_SECONDS", "86400")),
-            pfsense_live_enabled=os.getenv("PFSENSE_LIVE_ENABLED", "0") != "0",
+            pfsense_live_enabled=os.getenv("PFSENSE_LIVE_ENABLED", "0") == "1",
+            pfsense_broker_url=os.getenv("PFSENSE_BROKER_URL", ""),
+            pfsense_broker_acceptance_file=os.getenv("PFSENSE_BROKER_ACCEPTANCE_FILE", ""),
+            pfsense_broker_ca_file=os.getenv("PFSENSE_BROKER_CA_FILE", ""),
+            pfsense_broker_cert_file=os.getenv("PFSENSE_BROKER_CERT_FILE", ""),
+            pfsense_broker_key_file=os.getenv("PFSENSE_BROKER_KEY_FILE", ""),
             pfsense_url=os.getenv("PFSENSE_URL", ""),
             pfsense_hostname=os.getenv("PFSENSE_HOSTNAME", ""),
             pfsense_api_key_file=os.getenv("PFSENSE_API_KEY_FILE", ""),
@@ -259,9 +275,23 @@ class Settings:
         if self.ingest_key == self.approve_key:
             raise ValueError("INGEST_KEY and APPROVE_KEY must be different")
         if self.pfsense_live_enabled or self.response_mode == "pfsense":
-            raise ValueError("pfSense mutation is unavailable; keep PFSENSE_LIVE_ENABLED=0")
+            from .pfsense_broker import broker_acceptance
+
+            if (
+                self.response_mode == "pfsense"
+                and self.pfsense_live_enabled
+                and self.llm_mode == "live"
+                and not self.demo
+                and self.pfsense_broker_url
+                and self.pfsense_broker_acceptance_file
+            ):
+                broker_acceptance(self)
+            else:
+                raise ValueError(
+                    f"pfSense mutation is unavailable ({PFSENSE_WRITE_BLOCKER}); keep PFSENSE_LIVE_ENABLED=0"
+                )
         PfSenseAdapter.validate_settings(self)
-        if self.llm_mode not in {"mock", "live"} or self.response_mode not in {"dry-run", "ssh"}:
+        if self.llm_mode not in {"mock", "live"} or self.response_mode not in {"dry-run", "ssh", "pfsense"}:
             raise ValueError("Invalid LLM_MODE or RESPONSE_MODE")
         if self.llm_mode == "live":
             url = urlsplit(self.llm_url)

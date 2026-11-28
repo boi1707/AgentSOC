@@ -1,0 +1,38 @@
+# Dedicated instance; never include this file in the WebGUI configuration.
+worker_processes 1;
+user agentsoc_https agentsoc_broker;
+pid /var/run/agentsoc-broker-nginx.pid;
+error_log /var/log/agentsoc-broker-nginx.log warn;
+events { worker_connections 32; }
+http {
+    access_log off;
+    server {
+        listen 10.8.0.5:8443 ssl;
+        server_name 10.8.0.5;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_certificate /usr/local/etc/agentsoc-broker-tls/server.crt;
+        ssl_certificate_key /usr/local/etc/agentsoc-broker-tls/server.key;
+        ssl_client_certificate /usr/local/etc/agentsoc-broker-tls/client-ca.crt;
+        ssl_verify_client on;
+        allow 10.8.0.1;
+        deny all;
+        client_max_body_size 2048;
+        client_body_timeout 3s;
+        location = /v1/lease {
+            fastcgi_pass unix:/var/run/agentsoc-broker-fpm.sock;
+            fastcgi_pass_request_headers off;
+            fastcgi_param SCRIPT_FILENAME /usr/local/libexec/agentsoc-lease-broker/https.php;
+            fastcgi_param REQUEST_METHOD $request_method;
+            fastcgi_param REQUEST_URI $request_uri;
+            fastcgi_param CONTENT_TYPE $content_type;
+            fastcgi_param CONTENT_LENGTH $content_length;
+            fastcgi_param REMOTE_ADDR $remote_addr;
+            fastcgi_param SERVER_ADDR $server_addr;
+            fastcgi_param HTTPS on;
+            fastcgi_param SSL_CLIENT_VERIFY $ssl_client_verify;
+            fastcgi_param SSL_CLIENT_CERT $ssl_client_raw_cert;
+            fastcgi_read_timeout 9s;
+        }
+        location / { return 404; }
+    }
+}
