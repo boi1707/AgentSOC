@@ -1,0 +1,31 @@
+# AgentSOC firewall-local lease broker
+
+This draft provides a PHP/SQLite broker, a fixed-scope PF adapter, and an AgentSOC mTLS client. Production still uses the existing dry-run Copilot and its startup guards. The client has no production activation path in this draft.
+
+## Scope and ownership
+
+The adapter accepts one source, `10.100.27.10`, for `AGENTSOC_BLOCKLIST`. The reviewed lab rule is 1795504063 on em2, with destination `172.22.50.10`. Every PF observation verifies the pinned fingerprint of the active, non-verbose ruleset. The local adapter uses a fixed executable and argument list with no shell. It has no alias PATCH, global apply, rule-edit, state-flush, or arbitrary command capability.
+
+The privileged daemon accepts requests only over its Unix socket. The HTTPS PHP frontend runs separately under a dedicated unprivileged account. It requires a trusted proxy to verify the client certificate, a fingerprint match, and the lab WireGuard source and destination addresses. The Python client verifies the server certificate and exact broker identity, loads a dedicated client certificate, refuses redirects, and uses a dedicated port. HTTPS reachability on the existing management port provides no broker readiness evidence.
+
+SQLite stores immutable lease IDs, absolute admission and expiry, revision, and ownership phase. An identical request can be retried without extending expiry. Overlapping leases share membership and the watchdog removes it only after the final active lease ends. An unexpected rule fingerprint, unknown entry, pre-existing membership, or ambiguous initial add causes a refusal or quarantine. A quarantined address requires operator reconciliation. The watchdog will not remove an address whose ownership is ambiguous. `suspend` stops new admission and reapplication while allowing verified owned cleanup. Observations report runtime membership separately from traffic verification.
+
+PF entries carry no ownership tag. This design relies on the broker being the exclusive writer of the designated lab table. The SQLite lock does not constrain WebGUI reloads, other elevated processes, or root operators. Verify and document that boundary before arming. In particular, the broker cannot distinguish the same address removed and re-added by an external writer between observations. Rule and table drift also block automated cleanup, so the operator must keep an independent cleanup path available.
+
+## Proposed installation for an authorized lab
+
+1. Verify the installed pfSense CE 2.9.0 and PHP CLI build, PDO SQLite, OpenSSL, POSIX and process functions. Validate the exact `pfctl` output, the expected table/rule, separate WireGuard listener, a dedicated PHP worker account, and the installed service startup mechanism on the lab appliance. No broker listener, startup registration, or privilege isolation has been validated on that appliance yet.
+2. Review the active ruleset before pinning its digest. Record the full non-verbose active ruleset fingerprint in the root-only `/var/db/agentsoc-lease-broker/broker.json` as `ruleset_sha256`. Use a stable `identity` for the lab appliance and `frontend_group` for the isolated PHP worker. The persistent directory must be root-owned and group-traversable without group write or world access. Keep the database, config, and ownership markers writable only by root.
+3. Stage `daemon.php`, `LeaseBroker.php` and `PfRuntimeTable.php` under `/usr/local/libexec/agentsoc-lease-broker`. The supplied FreeBSD rc.d template is disabled by default. Check supervision, reboot registration and persistence on the exact appliance with admission suspended. The `armed` marker must remain absent during installation and read-only validation.
+4. Serve only `https.php` through the dedicated unprivileged PHP pool behind an isolated mTLS HTTPS listener bound to `10.8.0.5`, on a dedicated port other than 443. Restrict it to `10.8.0.1` over WireGuard. The server certificate must cover the IP SAN `10.8.0.5`. Trust the dedicated client CA and set `SSL_CLIENT_VERIFY`, `SSL_CLIENT_CERT`, `HTTPS`, `SERVER_ADDR`, and `REMOTE_ADDR` from the TLS transport. Never map incoming HTTP headers to these values. The dedicated group's sole network-facing member should be this PHP worker. Install the pinned SHA-256 client fingerprint in `/usr/local/etc/agentsoc-broker-client.sha256` as a root-owned file readable by that pool. Keep CA and client key material outside Git and the Copilot.
+5. With separate staging authorization, prove untrusted clients, unauthenticated clients, wrong certificate identities, and malformed requests cannot reach the broker. Check startup with admission suspended. Confirm that the WireGuard peer, root-owned files, socket permissions, and pinned ruleset survive a reboot before considering live tests.
+
+## Short-duration acceptance and rollback
+
+Use an isolated lab and separate authorization. Record the package versions, expected rule/table fingerprint, and baseline traffic. After the exclusive authority and cleanup route have been verified, use a short lease before a 24-hour test. Compare runtime membership with fresh independent traffic probes and logged rule hits. Include a duplicate ID, overlapping expiry, process restart, actual filter reload while the lease is still active, and restoration of traffic after cleanup. A lost response must be reconciled by the same lease ID. Unexpected ownership or rule drift requires operator review.
+
+Suspend new admission before rollback. Retain the broker and watchdog while checking its journal and reconciling any active or ambiguous entries. Verify owned removal and traffic recovery before stopping the service, revoking credentials, or restoring images. Keep SQLite and a verified firewall configuration backup. A broker restart cannot prove ownership of externally replaced entries.
+
+RT-PF-01 is the operator's manual runtime-table evidence. RT-PF-03 remains inconclusive about persistence through reload. Local and GitHub tests use a fake PF table. No broker was installed, armed, or tested on the appliance by this PR.
+
+References: [Netgate boot integration](https://docs.netgate.com/pfsense/en/latest/development/boot-commands.html) and [FreeBSD PF handbook](https://docs.freebsd.org/en/books/handbook/firewalls/).

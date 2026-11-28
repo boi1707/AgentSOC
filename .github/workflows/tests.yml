@@ -71,3 +71,13 @@ jobs:
         working-directory: frontend
       - run: npx playwright install --with-deps chromium && npm run test:e2e
         working-directory: frontend
+  lease-broker:
+    name: PHP lease broker (fake PF)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y php8.3-cli php8.3-sqlite3
+      - run: |
+          for source in integrations/pfsense/*.php; do php8.3 -l "$source" || exit; done
+          sh -n integrations/pfsense/agentsoc_lease_broker
+          php8.3 integrations/pfsense/test_lease_broker.php

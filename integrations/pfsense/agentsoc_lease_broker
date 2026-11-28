@@ -1,0 +1,17 @@
+#!/bin/sh
+# PROVIDE: agentsoc_lease_broker
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="agentsoc_lease_broker"
+rcvar="agentsoc_lease_broker_enable"
+load_rc_config "$name"
+: "${agentsoc_lease_broker_enable:=NO}"
+
+pidfile="/var/run/agentsoc_lease_broker.pid"
+command="/usr/sbin/daemon"
+command_args="-P $pidfile -r -R 3 -S -l auth -s notice -T agentsoc-lease-broker /usr/local/bin/php /usr/local/libexec/agentsoc-lease-broker/daemon.php /var/db/agentsoc-lease-broker"
+required_files="/var/db/agentsoc-lease-broker/broker.json /usr/local/libexec/agentsoc-lease-broker/daemon.php"
+run_rc_command "$1"

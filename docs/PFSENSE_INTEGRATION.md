@@ -128,6 +128,10 @@ automation, require evidence of all of the following on the exact lab build:
 An operator review of those prerequisites is still required. The upstream source review and
 CI simulations provide no evidence of live enforcement on the installed lab.
 
+The [firewall-local broker draft](../integrations/pfsense/README.md) contains a PHP/SQLite
+runtime-table implementation and a mutually authenticated HTTPS client. It is separate from
+pfREST. Installation, exclusive writer verification and Copilot activation remain staging gates.
+
 The existing block rule, interface, destination and logging configuration remain operator-owned.
 Existing PF connections may remain established through a ruleset reload. The reviewed state
 model describes source/destination pair removal and full-state reset, neither of which is part of
