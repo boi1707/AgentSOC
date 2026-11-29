@@ -585,6 +585,11 @@ def answer(store, settings, question, *, post=None, conversation=()):
             "gan day",
             "chan",
             "ra soat",
+            "gio qua",
+            "liet ke",
+            "canh bao",
+            "tom tat",
+            "kiem tra",
         )
     ):
         vi = True

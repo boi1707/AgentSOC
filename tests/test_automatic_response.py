@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from integrations.notification_gateway import notify_gateway
 from integrations.shuffle.agentsoc_bridge import DeliveryLedger, notification_requests
 from src.adapters.wazuh import normalize
 from src.api.main import create_app
@@ -181,7 +182,7 @@ def test_live_automation_requires_matching_explicit_response_configuration(setti
 @pytest.mark.parametrize(
     "variant", ["expiry", "suspended", "not_ready", "policy_changed", "ownership", "lost_reply"]
 )
-def test_automatic_managed_lifecycle(settings, live_settings, monkeypatch, variant):  # noqa: F811
+def test_automatic_managed_lifecycle(settings, live_settings, monkeypatch, variant, tmp_path):  # noqa: F811
     live_settings()
     configure(settings, "pfsense")
     settings.telegram_notify_chats = ("123", "456")
@@ -307,6 +308,17 @@ def test_automatic_managed_lifecycle(settings, live_settings, monkeypatch, varia
     )
     assert len({e["event_id"] for e in events}) == len(events)
     assert len(rows(store, "SELECT * FROM actions")) == 1
+    ledger = tmp_path / "staging-gateway.sqlite3"
+    notify_gateway.init_db(ledger)
+    recipient_config = {"chats": ["111", "222"]}
+    for event in events:
+        assert notify_gateway.ingest(ledger, recipient_config, event)["queued"] == 2
+        assert notify_gateway.ingest(ledger, recipient_config, event)["duplicate"]
+    with notify_gateway.database(ledger) as db:
+        deliveries = db.execute("SELECT chat_id,body FROM deliveries").fetchall()
+    assert len(deliveries) == 2 * len(events)
+    assert {row["chat_id"] for row in deliveries} == {"111", "222"}
+    assert all("reply_markup" not in json.loads(row["body"]) for row in deliveries)
 
 
 def test_notification_snapshot_and_deduplication(settings, tmp_path):
@@ -324,6 +336,9 @@ def test_notification_snapshot_and_deduplication(settings, tmp_path):
     deliver_pending(store, settings, transport=httpx.MockTransport(transport))
     deliver_pending(store, settings, transport=httpx.MockTransport(transport))
     assert len(outgoing) == 1
+    gateway = tmp_path / "dry-run-notification.sqlite3"
+    notify_gateway.init_db(gateway)
+    assert notify_gateway.ingest(gateway, {"chats": ["123", "456"]}, outgoing[0])["queued"] == 2
     requests = notification_requests(outgoing[0])
     assert {delivery["chat_id"] for delivery in requests} == {"123", "456"}
     assert all(

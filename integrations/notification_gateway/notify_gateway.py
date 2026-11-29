@@ -84,11 +84,25 @@ def read_config():
     if not isinstance(token, str) or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise RuntimeError("Missing Telegram bot token")
     port = notify.get("port")
-    if notify.get("bind_host") != "10.8.0.1" or type(port) is not int or not 1024 <= port <= 65535:
-        raise RuntimeError("Only private WireGuard bind supported")
+    staging = os.environ.get("AGENTSOC_RC_STAGING") == "1"
+    if staging and key == bridge.get("callback_secret"):
+        raise RuntimeError("Staging notification ingress and callback secrets must be independent")
+    host = "127.0.0.1" if staging else "10.8.0.1"
+    if (
+        notify.get("bind_host") != host
+        or type(port) is not int
+        or not 1024 <= port <= 65535
+        or staging
+        and port != 8788
+    ):
+        raise RuntimeError("Expected the fixed staging loopback or private WireGuard listener")
     notify["token"] = token
     notify["chats"] = ids
-    notify["db_path"] = "/var/lib/agentsoc-telegram/notification.sqlite3"
+    notify["db_path"] = (
+        "/var/lib/agentsoc-rc/gateway/notification.sqlite3"
+        if staging
+        else "/var/lib/agentsoc-telegram/notification.sqlite3"
+    )
     notify.setdefault("digest_seconds", 120)
     notify.setdefault("digest_cooldown_seconds", 180)
     if (

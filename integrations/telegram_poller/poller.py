@@ -12,7 +12,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from integrations.shuffle.agentsoc_bridge import CALLBACK_PATTERN, callback_request, query_reply
 
 CONFIG = Path(os.environ.get("BRIDGE_CONFIG", "/etc/agentsoc-telegram/bridge.json"))
-OFFSET = Path(os.environ.get("TELEGRAM_OFFSET_FILE", "/var/lib/agentsoc-telegram/next_offset"))
+PRODUCTION_OFFSET = Path("/var/lib/agentsoc-telegram/next_offset")
+STAGING_OFFSET = Path("/var/lib/agentsoc-rc/poller/next_offset")
 LOG = logging.getLogger("agentsoc.telegram")
 RESPONSE_COMMANDS = {"/approve", "/ignore", "/reject", "/prepare", "/select", "/confirm"}
 READ_LIST_COMMANDS = {"/pending", "/review", "/incidents"}
@@ -45,11 +46,19 @@ def load_config(path=CONFIG):
         or len(set(users.values())) != 2
     ):
         raise ValueError("Expected two authorized private Telegram users")
-    if cfg.get("agent_url") not in ("http://10.8.0.1:8000", "https://10.8.0.1:8000"):
+    staging = os.environ.get("AGENTSOC_RC_STAGING") == "1"
+    endpoints = ("http://127.0.0.1:8000",) if staging else ("http://10.8.0.1:8000", "https://10.8.0.1:8000")
+    if cfg.get("agent_url") not in endpoints:
         raise ValueError("Expected the private AgentSOC endpoint")
     if cfg.get("language", "vi") not in ("vi", "en"):
         raise ValueError("Unsupported poller language")
     return cfg
+
+
+def offset_path():
+    if os.environ.get("AGENTSOC_RC_STAGING") == "1":
+        return STAGING_OFFSET
+    return Path(os.environ.get("TELEGRAM_OFFSET_FILE", PRODUCTION_OFFSET))
 
 
 def read_json(request, *, timeout):
@@ -300,14 +309,15 @@ def main():
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config()
-    with OFFSET.with_suffix(".lock").open("a") as lock:
+    path = offset_path()
+    with path.with_suffix(".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("Telegram polling offset is already in use") from None
         while True:
             try:
-                poll_once(cfg, read_offset(OFFSET), OFFSET)
+                poll_once(cfg, read_offset(path), path)
             except (HTTPError, URLError, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
                 LOG.warning("Polling or dispatch failed: %s", type(exc).__name__)
                 time.sleep(5)

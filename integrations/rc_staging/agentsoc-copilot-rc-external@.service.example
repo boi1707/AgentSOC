@@ -1,0 +1,15 @@
+[Unit]
+Description=AgentSOC isolated release candidate external service %i
+Requires=agentsoc-copilot-rc.service
+After=agentsoc-copilot-rc.service
+PartOf=agentsoc-copilot-rc.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/agentsoc-copilot-rc
+ExecStart=/usr/bin/docker compose --project-name agentsoc-copilot-rc --env-file /etc/agentsoc-copilot-rc/rc.env -f integrations/rc_staging/compose.yml up -d --wait --no-deps %i
+ExecStop=/usr/bin/docker compose --project-name agentsoc-copilot-rc --env-file /etc/agentsoc-copilot-rc/rc.env -f integrations/rc_staging/compose.yml stop %i
+
+[Install]
+WantedBy=multi-user.target

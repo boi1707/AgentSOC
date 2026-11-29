@@ -46,6 +46,8 @@ jobs:
           --image "agentsoc:ci-$GITHUB_SHA"
           --previous-image agentsoc:rollback-0022d28
           --report "$RUNNER_TEMP/agentsoc-docker-validation.json"
+      - name: Validate RC staging socket and state isolation without Telegram
+        run: bash scripts/validate_rc_staging.sh "agentsoc:ci-$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

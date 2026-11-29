@@ -41,6 +41,31 @@ SCHEMA = (
 MAX_THREADS = 100
 MAX_MESSAGES = 120
 LEASE = 120
+SOC_SUBJECT = re.compile(
+    r"\b(?:incidents?|alerts?|su co|canh bao|(?:logs? (?:wazuh|snort))|(?:(?:wazuh|snort) logs?))\b"
+)
+SOC_TASK = re.compile(
+    r"\b(?:show|list|summari[sz]e|analyze|investigate|review|check|recent|latest|dangerous|top|"
+    r"xem|liet ke|kiem tra|tong hop|tom tat|phan tich|ra soat|bao cao|gan day|hom nay|moi nhat|"
+    r"nguy hiem|nghiem trong|bao nhieu|co gi)\b"
+)
+SOC_WINDOW = re.compile(r"\b(?:24\s*(?:h|gio\s+qua)|(?:last|past) 24 hours?)\b")
+
+
+def overview_requested(text):
+    if text.startswith(("/incidents", "/review", "/dangerous", "/pending", "/proposals")):
+        return True
+    return bool(
+        SOC_WINDOW.fullmatch(text)
+        or re.fullmatch(r"(?:ra soat|review the last) (?:24 gio qua|24 hours)", text)
+        or SOC_SUBJECT.search(text)
+        and (
+            SOC_WINDOW.search(text)
+            or re.search(
+                r"\b(?:recent|gan day|hom nay|new alerts?|(?:alerts?|incidents?|canh bao|su co) moi)\b", text
+            )
+        )
+    )
 
 
 def prepare_requested(value):
@@ -68,6 +93,8 @@ def route_message(command):
         text,
     ):
         return "conversation", None
+    if overview_requested(text) or SOC_SUBJECT.search(text) and SOC_TASK.search(text):
+        return "investigation", None
     if re.fullmatch(r"[a-f0-9]{32}", text) or re.search(
         r"\b(?:(?:recent|latest|this|that|selected|most dangerous|severe|related) incidents?|"
         r"(?:show|list|analyze|explain|investigate|review) (?:me )?(?:the )?incidents?|"
@@ -370,9 +397,7 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
             if re.search(r"\b(?:latest incident|incident moi nhat|su co moi nhat)\b", command):
                 latest = db.execute("SELECT id FROM cases ORDER BY created DESC,id LIMIT 1").fetchone()
                 cid = latest["id"] if latest else None
-            elif kind not in {"pending_approvals", "most_dangerous"} and not command.startswith(
-                ("/incidents", "/review", "/dangerous", "/pending", "/proposals")
-            ):
+            elif kind not in {"pending_approvals", "most_dangerous"} and not overview_requested(command):
                 cid = question.incident_id or thread["incident_id"]
         incident_exists(db, cid)
         if (

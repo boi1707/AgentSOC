@@ -50,7 +50,7 @@ If Telegram ingress runs as an external poller or an independently deployed Shuf
 
 ## Deployment and rollback
 
-The memory change requires no migration. It uses existing thread, message and link tables and reads replies stored before this release. The current schema remains v6. Run `python -m pytest -q tests/test_copilot_memory.py tests/test_copilot_staging.py` for isolated checks of memory, signed Telegram and confirmation compatibility. These tests use simulated providers and integration HTTP.
+The memory change requires no migration. It uses existing thread, message and link tables and reads replies stored before this release. The integrated release adds schema v7 for automatic-response audit receipts. Run `python -m pytest -q tests/test_copilot_memory.py tests/test_copilot_staging.py` for isolated checks of memory, signed Telegram and confirmation compatibility. These tests use simulated providers and integration HTTP.
 
 For staging, start API and worker from the same revision on one disposable SQLite copy with `RESPONSE_MODE=dry-run` and `PFSENSE_LIVE_ENABLED=0`. Use a test bot, dedicated Shuffle ingress, and isolated TheHive case space. Test an exact non-secret marker after Web reload, then continue the same thread in Telegram and return to Web for recall. Verify an unlinked thread and a different mapped user cannot see the marker. Run the [workflow acceptance checks](../integrations/shuffle/WORKFLOWS.md#copilot-staging-acceptance) for confirmation and notification delivery. Record the application and external bridge revisions. Production provider and external workflow acceptance require separate evidence.
 
