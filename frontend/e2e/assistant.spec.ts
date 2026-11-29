@@ -167,6 +167,38 @@ test("Copilot restores the persisted thread after navigation and a new page", as
   await reopened.close();
 });
 
+test("Copilot recalls an exact code after a console reload", async ({
+  page,
+}) => {
+  await page.goto("/console");
+  await page.getByLabel("Username", { exact: true }).fill("admin");
+  await page
+    .getByLabel("Password", { exact: true })
+    .fill("e2e-review-fixture-not-a-live-secret");
+  await page.getByRole("button", { name: "Sign in to workspace" }).click();
+  await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+  await page.getByRole("button", { name: "New Chat", exact: true }).click();
+  const send = async (question: string) => {
+    await page.getByLabel("Ask the assistant").fill(question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  await send(
+    "Trong cuộc hội thoại này, hãy ghi nhớ mã kiểm thử của tôi là SOC-MEMORY-2911-X7.",
+  );
+  const replies = page.getByTestId("copilot-conversation-reply");
+  await expect(replies).toHaveText(["Đã ghi nhớ."]);
+  await page.reload();
+  await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+  await expect(replies).toHaveText(["Đã ghi nhớ."]);
+  await send(
+    "Mã kiểm thử bộ nhớ mà tôi vừa cung cấp là gì? Chỉ trả lời chính xác mã đó, không phân tích incident.",
+  );
+  await expect(replies).toHaveText(["Đã ghi nhớ.", "SOC-MEMORY-2911-X7"]);
+  await expect(
+    page.getByRole("log").getByText("Evidence-based facts"),
+  ).toHaveCount(0);
+});
+
 test("a delayed reply stays in its original conversation", async ({ page }) => {
   await page.goto("/console");
   await page.getByLabel("Username", { exact: true }).fill("admin");

@@ -13,6 +13,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+CALLBACK_PATTERN = re.compile(r"(?:as|ac):[ai]:[a-f0-9]{32}")
+
 
 def verify_telegram_ingress(headers, webhook_secret):
     actual = next(
@@ -31,7 +33,7 @@ def trusted_callback_request(headers, update, webhook_secret, signing_secret, **
     return callback_request(update, signing_secret, **kwargs)
 
 
-def callback_request(update, secret, *, language="en", now=None):
+def callback_request(update, secret, *, language="en", now=None, dry_run_required=False):
     """Call only after ingress verification. Never accept identity from query parameters."""
     button = update.get("callback_query")
     message = button.get("message", {}) if button else update.get("message", {})
@@ -39,7 +41,7 @@ def callback_request(update, secret, *, language="en", now=None):
     if sender.get("is_bot"):
         raise ValueError("Only human commands are supported")
     if button:
-        if not re.fullmatch(r"(?:as|ac):[ai]:[a-f0-9]{32}", str(button.get("data", ""))):
+        if not CALLBACK_PATTERN.fullmatch(str(button.get("data", ""))):
             raise ValueError("Invalid proposal button")
         command = "/callback"
     elif isinstance(message.get("text"), str):
@@ -55,6 +57,8 @@ def callback_request(update, secret, *, language="en", now=None):
     }
     if button:
         payload.update(callback_data=button["data"], callback_query_id=str(button["id"]))
+    if dry_run_required:
+        payload["dry_run_required"] = True
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(time.time() if now is None else now))
     signature = hmac.new(secret.encode(), timestamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
@@ -72,16 +76,24 @@ def notification_text(event):
     """Plain Telegram text; do not enable Markdown/HTML parsing of incident content."""
     if event["event"].startswith("response."):
         return (
-            f"AgentSOC {event['case_id']}\nDecision: {event['decision']}\n"
-            f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
+            f"AgentSOC {event['case_id']}\n"
+            + (
+                f"Automatic response: {event['event']} · {event['policy_id']}\n"
+                f"Verification: {event['verification_status']}\n"
+                if event.get("authorization") == "policy"
+                else f"Decision: {event['decision']}\n"
+            )
+            + f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
             f"Event: {event['event_id']}"
             + ("\nTraffic enforcement: not independently verified." if event["mode"] == "pfsense" else "")
         )
     p = event["proposal"]
+    auto = p.get("automation")
     text = (
         f"AgentSOC {event['case_id']}\nVerdict: {event.get('verdict')}\n"
         f"Severity: {event.get('severity', 'unknown')}\nExplanation (AI): {str(event.get('explanation', 'Unavailable'))[:1800]}\n"
-        f"Proposal: {p['id']}\nEligible: {p['eligible']}\nSource: {p['source_ip']}\n"
+        + (f"Automatic response eligibility: {auto['reason'].replace('_', ' ')}\n" if auto else "")
+        + f"Proposal: {p['id']}\nEligible: {p['eligible']}\nSource: {p['source_ip']}\n"
         f"Mode: {p['mode']}\nExpires (Unix): {p['expires']}\nEvidence: {', '.join(p['evidence_ids'])}\n"
         + json.dumps(event.get("evidence_summary", []), ensure_ascii=False)[:800]
     )
@@ -196,6 +208,8 @@ def query_text(result):
         return str(result["error"]["message"])[:3500]
     if "copilot_text" in result:
         return result["copilot_text"][:3500]
+    if result.get("response_kind") in {"conversation", "response"}:
+        return result["summary"][:3500]
     if "copilot_action" in result:
         action = result["copilot_action"]
         if action["status"] != "prepared":
@@ -249,6 +263,16 @@ def query_text(result):
         lines.append(
             f"{fact['incident_id']}: {fact['status']} / {fact['priority']}\nProposal {p['id']}; eligible={p['eligible']}; source={p['source_ip']}"
         )
+        if automatic := p.get("automation"):
+            status = automatic.get("status") or "manual review"
+            lines.append(
+                f"Automatic response: {status} · {automatic['reason'].replace('_', ' ')}"
+                + (
+                    " · traffic enforcement not independently verified"
+                    if automatic.get("mode") == "pfsense"
+                    else ""
+                )
+            )
     for citation in result.get("citations", [])[:5]:
         lines.append(f"Evidence [{citation['source']}:{citation['id']}]")
     for item in result.get("related", [])[:5]:

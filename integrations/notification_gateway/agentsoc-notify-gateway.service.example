@@ -1,0 +1,29 @@
+[Unit]
+Description=AgentSOC authenticated private notification gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agentsoc-telegram
+Group=agentsoc-telegram
+WorkingDirectory=/opt/agentsoc-notification/current
+Environment=NOTIFY_CONFIG=/etc/agentsoc-telegram/notify.json
+Environment=BRIDGE_CONFIG=/etc/agentsoc-telegram/bridge.json
+ExecStart=/usr/bin/python3 -B -m integrations.notification_gateway.notify_gateway
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=agentsoc-telegram
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

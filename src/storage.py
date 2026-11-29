@@ -242,6 +242,8 @@ class Store:
 
     @staticmethod
     def queue_response(db, action):
+        from .automatic_response import authorization
+
         case = db.execute("SELECT synthetic FROM cases WHERE id=?", (action["case_id"],)).fetchone()
         if not case or case["synthetic"]:
             return
@@ -265,6 +267,8 @@ class Store:
             event.update(simulated=True, traffic_verified=False)
         elif action["mode"] == LIVE_MODE:
             event.update(traffic_verified=False)
+        if automatic := authorization(action):
+            event.update(automatic, decision="approve", traffic_verified=False)
         db.execute(
             """INSERT OR IGNORE INTO shuffle_outbox(id,action_id,case_id,payload,status,available)
                VALUES(?,?,?,?,?,?)""",
@@ -567,23 +571,30 @@ class Store:
             if not run["replay"]:
                 Store.queue_integrations(db, job["case_id"])
                 db.execute(
-                    "UPDATE cases SET status='pending',workflow_status='review',verdict=?,restore=? WHERE id=?",
+                    """UPDATE cases SET status='pending',
+                       workflow_status=CASE WHEN workflow_status='closed' THEN 'closed' ELSE 'review' END,
+                       verdict=?,restore=? WHERE id=?""",
                     (json.dumps(verdict), json.dumps(restore), job["case_id"]),
                 )
                 case = self.decode(db.execute("SELECT * FROM cases WHERE id=?", (job["case_id"],)).fetchone())
+                from .automatic_response import consider
+
+                current_run = dict(db.execute("SELECT * FROM runs WHERE id=?", (job["run_id"],)).fetchone())
+                now = time.time()
+                automatic = (current["lease_until"] or 0) > now and consider(
+                    self, db, settings, case, current_run, now
+                )
                 if (
                     settings
                     and settings.shuffle_hook
                     and settings.telegram_notify_chats
                     and not settings.demo
                     and not case["synthetic"]
+                    and not automatic
                 ):
                     from .notifications import proposal_event
 
-                    current_run = dict(
-                        db.execute("SELECT * FROM runs WHERE id=?", (job["run_id"],)).fetchone()
-                    )
-                    event = proposal_event(self, settings, case, run=current_run)
+                    event = proposal_event(self, settings, case, run=current_run, db=db)
                     db.execute(
                         """INSERT OR IGNORE INTO notification_outbox(id,case_id,payload,status,available)
                            VALUES(?,?,?,?,?)""",

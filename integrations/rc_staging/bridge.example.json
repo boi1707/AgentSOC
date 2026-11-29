@@ -1,0 +1,7 @@
+{
+  "token": "<dedicated-test-bot-token>",
+  "users": {"111": "admin", "222": "staging-viewer"},
+  "agent_url": "http://127.0.0.1:8000",
+  "callback_secret": "<same-staging-callback-secret-as-backend>",
+  "language": "vi"
+}

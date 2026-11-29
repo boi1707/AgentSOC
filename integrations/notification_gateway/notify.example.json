@@ -1,0 +1,7 @@
+{
+  "ingress_key": "<provision-from-secret-store>",
+  "bind_host": "10.8.0.1",
+  "port": 8788,
+  "digest_seconds": 120,
+  "digest_cooldown_seconds": 180
+}

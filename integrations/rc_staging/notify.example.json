@@ -1,0 +1,7 @@
+{
+  "ingress_key": "<generate-independent-staging-ingress-key>",
+  "bind_host": "127.0.0.1",
+  "port": 8788,
+  "digest_seconds": 120,
+  "digest_cooldown_seconds": 180
+}

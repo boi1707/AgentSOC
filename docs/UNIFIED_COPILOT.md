@@ -1,6 +1,6 @@
 # Unified Web and Telegram Copilot
 
-Web sessions and signed, mapped Telegram identities use the same SQLite conversation service and evidence assistant. The model produces analysis only. Explicit response intents and confirmation use a separate server-side policy with a dry-run adapter.
+Web sessions and signed, mapped Telegram identities use the same SQLite conversation service. Natural chat and evidence-grounded investigations have separate model contracts. Response previews and confirmations remain server-authorized and preserve the existing response policy.
 
 ## Conversations
 
@@ -13,7 +13,11 @@ In a private bot chat, use **/new**, **/history**, **/use THREAD_ID**, **/analyz
 | Private chat with the bot | Incident queries, persistent threads, Web linking, action previews and explicit Copilot confirmations. |
 | Group or channel | Help, operational status, and existing signed standard-response commands and notification buttons for mapped approvers. Incident queries, free-form Copilot chat, linking and Copilot intent controls are refused. Existing configured notifications are visible to group members, so only configure groups approved to receive them. |
 
-There are limits of 100 threads per account, 120 exchanges per thread and 2,000 characters per message. Archived threads count toward the limit. The API can delete threads without response history. Action-bearing threads can be archived and retained for audit. The model history includes at most four previous questions about the same incident. Known secrets and recognized sensitive text are redacted. Conversation answers retain citation references without storing normalized payloads.
+There are limits of 100 threads per account, 120 exchanges per thread and 2,000 characters per message. Archived threads count toward the limit. The API can delete threads without response history. Action-bearing threads can be archived and retained for audit.
+
+Natural chat can recall earlier user and assistant messages even when the active incident page changes. It considers up to 24 completed exchanges from the selected thread and sends at most eight exchanges, favoring recent turns and up to two older keyword matches. Provider retries keep the most recent turns and matching older context with smaller text limits. Known secrets and recognized sensitive text are redacted before model context is assembled. Recall is limited to retained redacted text, so use non-sensitive test markers.
+
+Investigation prompts use stored incident evidence and scoped conversation background. Historical chat text never supplies a citation, verdict, or approval. Ask about an incident or use an explicit Telegram command such as `/analyze INCIDENT_ID` for an evidence view. Use the authenticated `/api/v1/assistant/query` endpoint for stateless evidence queries. Persistent turns return a `response_kind` of `conversation`, `investigation`, or `response`. Conversational results are plain text and may be a single identifier. Investigation answers retain citation references without storing normalized payloads.
 
 ## Dry-run confirmation
 
@@ -40,13 +44,17 @@ All paths below are relative to **/api/v1/assistant/threads** and use existing s
 | POST /{thread}/actions | Prepare standard or manual_analyst intent with optional incident_id, justification and ttl. |
 | POST /{thread}/actions/{intent} | Confirm the exact intent with decision approve or reject. |
 
-Shuffle can forward the plain-text message and optional reply_markup from **query_reply(result)**. **query_text(result)** remains compatible and includes explicit textual confirmation commands. Stage workflow changes separately before updating a running integration.
+Shuffle can forward the plain-text message and optional reply_markup from **query_reply(result)**. **query_text(result)** remains compatible and includes explicit textual confirmation commands.
+
+If Telegram ingress runs as an external poller or an independently deployed Shuffle workflow, publish its bridge code separately. The poller must forward ordinary private text as well as slash commands, sign the original Telegram update ID, sender, chat, language and message, and preserve callback data for existing buttons. Use the updated `query_reply` helper to deliver the conversation `summary` exactly as plain text and continue forwarding `reply_markup` for prepared intents. If the poller uses a custom formatter, implement that equivalent dispatch on `response_kind`. The backend response retains `summary` and the existing envelope for older bridges. Keep Telegram `parse_mode` unset and leave proactive response notifications on their existing formatter. Verify the external bridge revision independently of the Docker image.
 
 ## Deployment and rollback
 
-Migration v5 adds seven tables without rewriting the incident or action schema. Run `python -m pytest -q tests/test_copilot_staging.py` for the isolated acceptance exercise. It starts from a disposable database generated by the exact v4 source, uses the real signed bridge with mocked Telegram and TheHive HTTP, verifies both button decisions and duplicate handling, then starts the v4 application on a backup of the populated v5 database. This is separate from live Shuffle workflow acceptance.
+The memory change requires no migration. It uses existing thread, message and link tables and reads replies stored before this release. The integrated release adds schema v7 for automatic-response audit receipts. Run `python -m pytest -q tests/test_copilot_memory.py tests/test_copilot_staging.py` for isolated checks of memory, signed Telegram and confirmation compatibility. These tests use simulated providers and integration HTTP.
 
-For staging, start API and worker on the same disposable SQLite copy with `RESPONSE_MODE=dry-run` and `PFSENSE_LIVE_ENABLED=0`. Use a test bot, dedicated Shuffle ingress, and isolated TheHive case space. Run the [workflow acceptance checks](../integrations/shuffle/WORKFLOWS.md#copilot-staging-acceptance). Capture the build revision, case/run/intent/action IDs, Telegram delivery receipt, duplicate count, and TheHive case ID. For rollback, back up the populated v5 state and start the last known-good API and worker images together against a copy. Verify readiness, original verdict and action retention, and health of the legacy workflow. Retain the original v5 backup for conversation and audit recovery.
+For staging, start API and worker from the same revision on one disposable SQLite copy with `RESPONSE_MODE=dry-run` and `PFSENSE_LIVE_ENABLED=0`. Use a test bot, dedicated Shuffle ingress, and isolated TheHive case space. Test an exact non-secret marker after Web reload, then continue the same thread in Telegram and return to Web for recall. Verify an unlinked thread and a different mapped user cannot see the marker. Run the [workflow acceptance checks](../integrations/shuffle/WORKFLOWS.md#copilot-staging-acceptance) for confirmation and notification delivery. Record the application and external bridge revisions. Production provider and external workflow acceptance require separate evidence.
+
+For rollback, take a consistent SQLite backup, then start the previous matching API, worker and frontend image against a copy. Restore the prior external bridge revision if it was changed. Verify readiness, thread and message retention, original verdicts, action retention, and signed callback behavior before restoring service. The previous build can read conversations through the existing summary field, with its previous SOC-centric rendering and recall behavior.
 
 ## Future pfSense enforcement
 

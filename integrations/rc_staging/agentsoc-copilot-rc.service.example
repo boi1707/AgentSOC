@@ -1,0 +1,14 @@
+[Unit]
+Description=AgentSOC isolated release candidate backend and worker
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/agentsoc-copilot-rc
+ExecStart=/usr/bin/docker compose --project-name agentsoc-copilot-rc --env-file /etc/agentsoc-copilot-rc/rc.env -f integrations/rc_staging/compose.yml up -d --wait backend worker
+ExecStop=/usr/bin/docker compose --project-name agentsoc-copilot-rc --env-file /etc/agentsoc-copilot-rc/rc.env -f integrations/rc_staging/compose.yml stop backend worker
+
+[Install]
+WantedBy=multi-user.target

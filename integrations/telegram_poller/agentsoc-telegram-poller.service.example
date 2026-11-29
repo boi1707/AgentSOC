@@ -1,0 +1,29 @@
+[Unit]
+Description=AgentSOC Telegram Copilot long poller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agentsoc-telegram
+Group=agentsoc-telegram
+WorkingDirectory=/opt/agentsoc-telegram-poller/current
+Environment=BRIDGE_CONFIG=/etc/agentsoc-telegram/bridge.json
+Environment=TELEGRAM_OFFSET_FILE=/var/lib/agentsoc-telegram/next_offset
+ExecStart=/usr/bin/python3 -B -m integrations.telegram_poller.poller
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=agentsoc-telegram
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

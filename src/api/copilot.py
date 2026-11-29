@@ -117,7 +117,8 @@ def delete_thread(tid: str, request: Request, actor=Depends(auth.principal)):
 
 @router.post("/{tid}/messages")
 def send(tid: str, payload: Exchange, request: Request, actor=Depends(auth.principal)):
-    question = Question(**payload.model_dump(exclude={"request_key", "history", "selected_intent_id"}))
+    # Only the server's durable thread history participates in this exchange.
+    question = Question(message=payload.message, language=payload.language, incident_id=payload.incident_id)
     return safe(
         request,
         copilot.ask(

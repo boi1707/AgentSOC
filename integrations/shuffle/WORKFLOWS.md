@@ -10,6 +10,10 @@ Provision the existing AgentSOC configuration from `.env.example`: `SHUFFLE_HOOK
 On Shuffle, use secret storage for the bot token, signing secret and a separate Telegram webhook
 ingress secret. These sample chat/user IDs are placeholders. No real values belong in workflow source.
 
+For queue-backed lifecycle delivery through the separate Notification Gateway, use its
+[contract and staging runbook](../notification_gateway/README.md). The inline workflow below
+uses its own delivery ledger and acknowledgement model.
+
 Copy `agentsoc_bridge.py` into an importable helper module for the workflow Python runner. If your
 Python app cannot import a mounted module, paste its pure helper definitions into its script step.
 Pin/review the helper version with this release. It needs only Python's standard library.
@@ -19,7 +23,7 @@ Pin/review the helper version with this release. It needs only Python's standard
 | Node | Input/action | Output and branch |
 | --- | --- | --- |
 | A1: authenticated private webhook | Endpoint referenced by `SHUFFLE_HOOK`. Accept only AgentSOC's WireGuard/private source, enforce TLS/private routing at the existing proxy, and reject public ingress. The legacy outbound protocol supplies event IDs but no HMAC identity. | Original JSON event; reject untrusted ingress before any Telegram calls. Never authenticate by `Idempotency-Key` alone. |
-| A2: event validation | Accept only `proposal.created` / `response.completed`. Require `event_id`, `case_id`, recipient list and expected event-specific fields. | Reject malformed input. Optional important-only filter: pending `proposal.eligible` or Wazuh `priority >= 12`. Always deliver final result events. |
+| A2: event validation | Accept `proposal.created`, `response.queued`, `response.completed`, `response.expired`, `response.unblock.completed` and `response.reconciliation_required`. Require `event_id`, `case_id`, recipient list and expected event-specific fields. Forward the optional policy authorization, actor and policy ID fields. | Reject malformed input. Apply important-only filters to proposals only. Keep policy events out of the approval controls. |
 | A3: format and split recipients (Python) | `deliveries = notification_requests(event)` | A list of independent `{event_id, chat_id, body}` items. Text includes incident/proposal IDs, severity, source IP, AI explanation, evidence summary, expiry and mode. `reply_markup.inline_keyboard` contains Approve/Ignore buttons only for eligible versioned proposals. No `parse_mode`. |
 | A4: per-recipient loop / atomic claim | For each item, `token = ledger.claim(event_id, chat_id)` | If token exists, go to A5. If `ledger.status(...) == 'delivered'`, skip sending. Otherwise retain failure/busy/unknown and go to A7. |
 | A5: Telegram sendMessage app/HTTP node | Use the bot credential from secret storage. POST the exact `body` from A3 as JSON; preserve the nested `reply_markup` object. | On `ok=true`, take `result.message_id` and go to A6. Never log bot URLs or credentials. |

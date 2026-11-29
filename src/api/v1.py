@@ -133,6 +133,10 @@ def logout(request: Request, result: Response, actor=Depends(auth.principal)):
 
 @router.post("/users", status_code=201)
 def create_user(payload: NewUser, request: Request, actor=Depends(auth.require("admin"))):
+    from src.automatic_response import ACTOR
+
+    if payload.username == ACTOR:
+        raise HTTPException(422, "Automatic response identity is reserved")
     if len(payload.password) < 16:
         raise HTTPException(422, "Password must have at least 16 characters")
     with store(request).connect() as db:
