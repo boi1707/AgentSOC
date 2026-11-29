@@ -35,11 +35,31 @@ events and durable metadata; retries always re-render original events against cu
 
 ## Follow-up regression results
 
-- Focused gateway/lifecycle suite on the final code: 77 passed (4.89s), including 15 new mixed-version cases.
-- Full pinned local Python 3.14 run with 13 new mixed-version cases: 794 passed, 2 existing Wazuh deadline timing failures (`test_shared_deadline_bounds_both_queries`, `test_slow_body_cannot_extend_deadline`), 1 paid-provider skip (222.52s). The final 77-case focused run also covers retained membership and the three-event case without expiry. Full Python 3.12 with fake-PF PHP fixtures: 797 passed, 1 paid-provider skip (189.90s).
-- Frontend typecheck, lint and production build: passed. Playwright: 10 passed (35.0s).
-- PHP fake-PF broker suite and shell syntax: passed.
-- Full GitHub CI: running on the follow-up branch; Docker unavailable on this Windows host. An intermediate run passed both Python matrices, PHP and Docker/runtime/rollback/staging, but the unchanged browser fixture encountered a transient route.fetch ECONNRESET; the final test commit triggers the complete suite again.
+Validated implementation: `9152c510f34515bba7b3583b98a6fe81946edecc`.
+[All five required CI jobs passed](https://github.com/boi1707/AgentSOC/actions/runs/46271388987).
+The final reporting commit updates documentation only.
+
+| Check | Actual result |
+| --- | --- |
+| Focused lifecycle/gateway tests, final code | 77 passed (4.89s), including 15 new mixed-version cases |
+| Linux CI Python 3.12 full suite | 796 passed, 3 expected skips; Ruff, format, replay, shell checks passed |
+| Linux CI Python 3.14 full suite | 796 passed, 3 expected skips; Ruff, format, replay, shell checks passed |
+| Frontend typecheck, lint, build | Passed locally and in Linux CI |
+| Playwright | All 10 passed locally (35.0s) and in Linux CI |
+| PHP broker | Fake-PF suite passed; all 6 PHP-backed Python cases passed in CI |
+| Docker runtime/migration/rollback/staging | All passed in Linux CI, including shared image/import check, session/CSRF HTTP, migration, historical-image rollback and RC socket/state isolation |
+| Local Python 3.12 full run (14-new-case version) | 797 passed, 1 paid-provider skip (189.90s) |
+| Local Python 3.14 full run (13-new-case version) | 794 passed, 2 existing Wazuh deadline timing failures, 1 paid-provider skip (222.52s) |
+
+The two local Windows timing failures were
+`test_shared_deadline_bounds_both_queries` and `test_slow_body_cannot_extend_deadline`.
+Neither retrieval code nor timing thresholds changed. The final focused run includes both
+subsequent additions (retained membership and the three-event case without expiry), and the
+full Linux matrices execute all final tests. The three expected Linux skips are the paid
+provider and two PHP-protocol cases; the separate PHP job runs the latter successfully.
+An intermediate CI run hit `route.fetch ECONNRESET` in the unchanged browser fixture;
+the complete final run passed without altering frontend code or tests.
+No Docker CLI is available locally; Docker results above come from the isolated CI job.
 
 `tests/test_mixed_lifecycle_ordering.py` covers the exact four events in English/Vietnamese,
 restart after every event, all 24 enumeration orders with inverted receipt timestamps,
@@ -64,8 +84,8 @@ cleanup change is included. Already delivered messages cannot be edited retroact
 An older gateway can regress displays while running; retain the fixed gateway or pause
 notifications during rollback. Separate unsequenced warnings cannot acquire causal order
 from receipt time or a producer sequence; they remain explicit until independently reviewed.
-The exact new commit SHA and completed CI are reported on the existing draft PR and in the
-final delivery response. No production system, Telegram recipient or firewall was contacted.
+The validated implementation SHA and completed CI are recorded above; the final branch
+head (including this report) is reported on the existing draft PR and in the final response. No production system, Telegram recipient or firewall was contacted.
 
 ---
 
