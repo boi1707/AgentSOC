@@ -196,6 +196,8 @@ def query_text(result):
         return str(result["error"]["message"])[:3500]
     if "copilot_text" in result:
         return result["copilot_text"][:3500]
+    if result.get("response_kind") in {"conversation", "response"}:
+        return result["summary"][:3500]
     if "copilot_action" in result:
         action = result["copilot_action"]
         if action["status"] != "prepared":
