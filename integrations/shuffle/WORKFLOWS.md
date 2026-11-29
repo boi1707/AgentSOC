@@ -10,6 +10,10 @@ Provision the existing AgentSOC configuration from `.env.example`: `SHUFFLE_HOOK
 On Shuffle, use secret storage for the bot token, signing secret and a separate Telegram webhook
 ingress secret. These sample chat/user IDs are placeholders. No real values belong in workflow source.
 
+For queue-backed lifecycle delivery through the separate Notification Gateway, use its
+[contract and staging runbook](../notification_gateway/README.md). The inline workflow below
+uses its own delivery ledger and acknowledgement model.
+
 Copy `agentsoc_bridge.py` into an importable helper module for the workflow Python runner. If your
 Python app cannot import a mounted module, paste its pure helper definitions into its script step.
 Pin/review the helper version with this release. It needs only Python's standard library.

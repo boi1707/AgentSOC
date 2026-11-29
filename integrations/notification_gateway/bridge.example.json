@@ -1,0 +1,7 @@
+{
+  "token": "<provision-test-bot-token-from-secret-store>",
+  "users": {
+    "111": "example-operator-one",
+    "222": "example-operator-two"
+  }
+}
