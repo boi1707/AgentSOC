@@ -35,7 +35,13 @@ def position(event):
         "response.expired": 3,
         "response.unblock.completed": 4,
     }.get(event["event"], 0)
-    if event.get("status") in {"block_failed", "unblock_failed", "action_unknown", "reconciliation_required"}:
+    if event.get("status") in {
+        "block_failed",
+        "unblock_failed",
+        "unblock_retained",
+        "action_unknown",
+        "reconciliation_required",
+    }:
         phase = 0
     return f"{event['case_id']}:action:{event['action_id']}", sequence, phase
 
@@ -68,7 +74,13 @@ def delivery_context(event, current):
 
 def _warning_key(event):
     # Conservative selection among unordered warnings, not a claim of causal recency.
-    rank = {"reconciliation_required": 4, "action_unknown": 3, "unblock_failed": 2, "block_failed": 1}
+    rank = {
+        "reconciliation_required": 5,
+        "unblock_retained": 4,
+        "action_unknown": 3,
+        "unblock_failed": 2,
+        "block_failed": 1,
+    }
     return rank.get(event["status"], 0), event["event_id"]
 
 

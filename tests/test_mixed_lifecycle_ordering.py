@@ -135,6 +135,7 @@ def test_newer_valid_sequence_resolves_producer_reconciliation(db_path, monkeypa
         ("response.completed", "block_failed"),
         ("response.completed", "action_unknown"),
         ("response.unblock.completed", "unblock_failed"),
+        ("response.unblock.completed", "unblock_retained"),
         ("response.reconciliation_required", "reconciliation_required"),
     ],
 )
@@ -203,18 +204,30 @@ def test_retry_reformats_previously_rendered_body_for_each_recipient(db_path, mo
         )
         assert receipt == {CONFIG["chats"][0]: "pending", CONFIG["chats"][1]: "delivered"}
         db.execute("UPDATE deliveries SET available=0")
-    sent = drain(db_path, monkeypatch)
+    sent = []
+
+    def rate_limited_retry(cfg, body):
+        sent.append(body.copy())
+        if first["event_id"] in body["text"]:
+            raise HTTPError("fixture", 429, "rate limited again", {}, None)
+        return 20
+
+    monkeypatch.setattr(gateway, "telegram_send", rate_limited_retry)
+    while gateway.dispatch_one(db_path, CONFIG):
+        pass
     retried = [b for b in sent if first["event_id"] in b["text"]]
     assert len(retried) == 1 and retried[0]["chat_id"] == CONFIG["chats"][0]
     assert retried[0]["text"].startswith("ORDERING UNCERTAIN")
     assert "Latest sequenced state: Reconciliation required" in retried[0]["text"]
     # Retry a body that was already formatted as uncertain. A later producer state must refresh it again.
-    row = {"event_id": first["event_id"], "chat_id": CONFIG["chats"][0]}
     with gateway.database(db_path) as db:
-        db.execute(
-            "UPDATE deliveries SET status='pending',available=0 WHERE event_id=? AND chat_id=?",
-            tuple(row.values()),
-        )
+        assert dict(
+            db.execute("SELECT chat_id,status FROM deliveries WHERE event_id=?", (first["event_id"],))
+        ) == {
+            CONFIG["chats"][0]: "pending",
+            CONFIG["chats"][1]: "delivered",
+        }
+        db.execute("UPDATE deliveries SET available=0")
     gateway.ingest(
         db_path, CONFIG, event(2, "response.unblock.completed", "runtime_unblock_verified", language="en")
     )

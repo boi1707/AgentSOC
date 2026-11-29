@@ -74,7 +74,7 @@ removal phase. Incoming lower-sequence events cannot regain authority after lega
 
 Mixed-version legacy observations are labelled **ORDERING UNCERTAIN**, with the latest
 sequenced state and the observed event identified separately. Runtime membership in such
-messages is explicitly an observation from that event. An unsequenced failure remains
+messages is explicitly an observation from that event. An unsequenced failure or retained-membership observation remains
 visible and persists as an operator-review warning alongside the last sequenced state;
 it does not pretend to be causally newer or older. Among unsequenced warnings, a stable
 conservative diagnostic preference selects a summary, not a latest-event claim. Every
