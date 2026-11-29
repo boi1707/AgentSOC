@@ -148,9 +148,15 @@ with store.connect() as db:
     assert {row[0] for row in before["schema_migrations"]} == set(range(1, 7))
     Store(path)
     after = snapshot(path)
-    assert set(after) - set(before) == {"automatic_responses"}
+    assert set(after) - set(before) == {
+        "automatic_responses",
+        "telegram_response_previews",
+        "response_event_sequences",
+        "operator_traffic_observations",
+        "pfsense_broker_diagnostics",
+    }
     assert after["automatic_responses"] == []
-    assert {row[0] for row in after["schema_migrations"]} == set(range(1, 8))
+    assert {row[0] for row in after["schema_migrations"]} == set(range(1, 9))
     assert all(after[name] == before[name] for name in before if name != "schema_migrations")
     assert_relationships(path)
     rollback_copy = tmp_path / "rollback-copy.sqlite3"

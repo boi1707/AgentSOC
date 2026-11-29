@@ -46,6 +46,8 @@ def load_config(path=CONFIG):
         or len(set(users.values())) != 2
     ):
         raise ValueError("Expected two authorized private Telegram users")
+    if type(cfg.get("live_response_enabled", False)) is not bool:
+        raise ValueError("live_response_enabled must be a boolean")
     staging = os.environ.get("AGENTSOC_RC_STAGING") == "1"
     endpoints = ("http://127.0.0.1:8000",) if staging else ("http://10.8.0.1:8000", "https://10.8.0.1:8000")
     if cfg.get("agent_url") not in endpoints:
@@ -90,11 +92,17 @@ def dry_run_available(cfg):
 
 
 def agent(cfg, update, *, require_dry_run=False):
+    expected = "dry-run"
+    if cfg.get("live_response_enabled") is True and not require_dry_run:
+        health = read_json(cfg["agent_url"] + "/health", timeout=8)
+        if health.get("response_mode") == "pfsense":
+            expected = "pfsense"
     prepared = callback_request(
         update,
         cfg["callback_secret"],
         language=cfg.get("language", "vi"),
         dry_run_required=require_dry_run,
+        expected_response_mode=expected,
     )
     request = Request(
         cfg["agent_url"] + "/api/v1/integrations/telegram",
@@ -171,7 +179,9 @@ def legacy_controls(chat_id, result):
         )
 
 
-def response_operations(chat_id, update_id, callback_id, result, command, require_dry_run):
+def response_operations(
+    chat_id, update_id, callback_id, result, command, require_dry_run, *, live_enabled=False
+):
     # Successful AgentSOC replies are correlated to the exact signed update and chat.
     expected = {"chat_id": chat_id, "update_id": str(update_id), "callback_query_id": callback_id}
     if (result.keys() & expected.keys() or "error" not in result) and any(
@@ -183,7 +193,7 @@ def response_operations(chat_id, update_id, callback_id, result, command, requir
         isinstance(action, dict)
         and action.get("status") == "prepared"
         and (
-            action.get("mode") != "dry-run"
+            action.get("mode") not in (("dry-run", "pfsense") if live_enabled else ("dry-run",))
             or action.get("blocked") is not False
             or action.get("decision_source") != "human"
             or action.get("approval_policy") not in ("standard", "manual_analyst")
@@ -240,7 +250,13 @@ def process(cfg, update):
             return [send(chat_id, "Use at most 2,000 characters.")]
         # The backend owns the command list and returns structured errors for unknown commands.
         command = content.split()[0].split("@", 1)[0].lower()
-    require_dry_run = cb is not None or command in RESPONSE_COMMANDS
+    legacy = (cb is not None and cb.get("data", "").startswith("as:")) or command in {
+        "/approve",
+        "/ignore",
+        "/reject",
+    }
+    response_control = cb is not None or command in RESPONSE_COMMANDS
+    require_dry_run = response_control and (legacy or cfg.get("live_response_enabled") is not True)
     if require_dry_run:
         try:
             available = dry_run_available(cfg)
@@ -249,8 +265,28 @@ def process(cfg, update):
         if not available:
             text = "Telegram response controls require AgentSOC dry-run."
             return [ack(callback_id, text)] if callback_id else [send(chat_id, text)]
+    if response_control and not require_dry_run:
+        try:
+            health = read_json(cfg["agent_url"] + "/health", timeout=8)
+            ready = health.get("response_mode") == "dry-run" or (
+                health.get("response_mode") == "pfsense"
+                and health.get("pfsense_enforcement", {}).get("live_available") is True
+            )
+        except (OSError, ValueError, AttributeError):
+            ready = False
+        if not ready:
+            text = "Telegram response controls unavailable: verify worker, acceptance and broker readiness."
+            return [ack(callback_id, text)] if callback_id else [send(chat_id, text)]
     result = agent(cfg, update, require_dry_run=require_dry_run)
-    return response_operations(chat_id, update["update_id"], callback_id, result, command, require_dry_run)
+    return response_operations(
+        chat_id,
+        update["update_id"],
+        callback_id,
+        result,
+        command,
+        require_dry_run,
+        live_enabled=cfg.get("live_response_enabled") is True,
+    )
 
 
 def read_offset(path):

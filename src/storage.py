@@ -263,6 +263,10 @@ class Store:
             "verification_status": action["verification_status"],
             "completed_at": action["completed_at"],
         }
+        if action["mode"] == LIVE_MODE:
+            from integrations.shuffle.lifecycle import stamp
+
+            stamp(db, event)
         if simulated:
             event.update(simulated=True, traffic_verified=False)
         elif action["mode"] == LIVE_MODE:

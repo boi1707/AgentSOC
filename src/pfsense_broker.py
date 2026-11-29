@@ -219,9 +219,27 @@ def broker_acceptance(settings, *, current=True):
 
 def enforcement_status(store):
     managed = store.managed
-    if managed and managed.mode == LIVE_MODE and managed.accepting:
+    if managed and managed.mode == LIVE_MODE:
+        try:
+            proof = broker_acceptance(managed.settings, current=False)
+        except ValueError:
+            return {"live_available": False, "reason": "broker_acceptance_invalid"}
+        if proof["valid_until"] <= time.time():
+            return {"live_available": False, "reason": "broker_acceptance_expired"}
+        if proof["identity"] != managed.identity or proof["ruleset_sha256"] != managed.ruleset:
+            return {"live_available": False, "reason": "broker_acceptance_identity_changed"}
+        if not managed.accepting:
+            return {"live_available": False, "reason": "broker_admission_disabled"}
         with store.connect() as db:
             if managed.broker_ready(db):
                 return {"live_available": True, "reason": None}
-        return {"live_available": False, "reason": "broker_worker_not_ready"}
+            diagnostic = db.execute(
+                "SELECT reason,observed_at FROM pfsense_broker_diagnostics WHERE identity=?",
+                (managed.identity,),
+            ).fetchone()
+        return {
+            "live_available": False,
+            "reason": diagnostic[0] if diagnostic and diagnostic[0] else "broker_worker_not_ready",
+            "last_probe_at": diagnostic[1] if diagnostic else None,
+        }
     return {"live_available": False, "reason": "no_verified_write_transport"}

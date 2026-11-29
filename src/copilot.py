@@ -34,6 +34,10 @@ SCHEMA = (
         status TEXT NOT NULL,action_id INTEGER,UNIQUE(thread_id,run_id))""",
     """CREATE TABLE IF NOT EXISTS assistant_drafts(
         thread_id TEXT PRIMARY KEY,content TEXT NOT NULL,revision INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS telegram_response_previews(
+        owner TEXT NOT NULL,user_id TEXT NOT NULL,chat_id TEXT NOT NULL,thread_id TEXT NOT NULL,
+        intent_id TEXT NOT NULL,mode TEXT NOT NULL,fingerprint TEXT NOT NULL,
+        PRIMARY KEY(owner,user_id,chat_id,thread_id,intent_id))""",
     """CREATE TABLE IF NOT EXISTS assistant_channel_intents(
         owner TEXT NOT NULL,user_id TEXT NOT NULL,chat_id TEXT NOT NULL,thread_id TEXT NOT NULL,
         intent_id TEXT NOT NULL,PRIMARY KEY(owner,user_id,chat_id))""",
@@ -42,7 +46,7 @@ MAX_THREADS = 100
 MAX_MESSAGES = 120
 LEASE = 120
 SOC_SUBJECT = re.compile(
-    r"\b(?:incidents?|alerts?|su co|canh bao|(?:logs? (?:wazuh|snort))|(?:(?:wazuh|snort) logs?))\b"
+    r"\b(?:security situation|tinh hinh an ninh|incidents?|alerts?|su co|canh bao|(?:logs? (?:wazuh|snort))|(?:(?:wazuh|snort) logs?))\b"
 )
 SOC_TASK = re.compile(
     r"\b(?:show|list|summari[sz]e|analyze|investigate|review|check|recent|latest|dangerous|top|"
@@ -57,6 +61,8 @@ def overview_requested(text):
         return True
     return bool(
         SOC_WINDOW.fullmatch(text)
+        or SOC_SUBJECT.search(text)
+        and re.search(r"\b(?:high.risk|nguy hiem nhat|hien tai)\b", text)
         or re.fullmatch(r"(?:ra soat|review the last) (?:24 gio qua|24 hours)", text)
         or SOC_SUBJECT.search(text)
         and (
@@ -69,10 +75,13 @@ def overview_requested(text):
 
 
 def prepare_requested(value):
+    text = folded(value).strip()
     return bool(
         re.match(
-            r"^(?:prepare (?:a )?(?:manual )?(?:containment|response|block)|i want to block|chu[aâ]n bi chan)",
-            folded(value).strip(),
+            r"^(?:prepare (?:a )?(?:manual )?(?:containment|response|block)|i want to block|"
+            r"chuan bi (?:phan hoi|phan ung|chan)|"
+            r"kiem tra lai bang chung va chuan bi chan)",
+            text,
         )
     )
 
@@ -150,10 +159,28 @@ def prepare_from_message(store, settings, owner, tid, cid, raw, content, languag
     try:
         if not cid:
             return result
-        duration = re.search(r"\b(\d{1,4})\s*(?:hours?|gio|h)\b", folded(raw))
-        ttl = int(duration[1]) * 3600 if duration else None
+        duration = re.search(r"\b(\d{1,5})\s*(seconds?|giay|s|minutes?|phut|m|hours?|gio|h)\b", folded(raw))
+        ttl = (
+            int(duration[1])
+            * (
+                3600
+                if duration[2] in {"hour", "hours", "gio", "h"}
+                else 60
+                if duration[2] in {"minute", "minutes", "phut", "m"}
+                else 1
+            )
+            if duration
+            else None
+        )
         case = store.get(cid)
-        manual = justification and case and case["verdict"].get("verdict") == "review"
+        manual = case and case["verdict"].get("verdict") == "review"
+        if manual and len(justification.strip()) < 8:
+            result["summary"] = (
+                "Hãy nhập lý do của bạn sau 'vì:' để chuẩn bị phản hồi thủ công."
+                if language == "vi"
+                else "Enter your own justification after 'because:' to prepare manual containment."
+            )
+            return result
         action = prepare(
             store,
             settings,
@@ -247,6 +274,7 @@ def history(store, owner, tid, limit=50, before=None):
             "SELECT * FROM assistant_action_intents WHERE thread_id=? ORDER BY created DESC LIMIT 20",
             (tid,),
         ).fetchall()
+        prepared_actions = [preview(row, db) for row in actions]
         draft = db.execute(
             "SELECT content,revision FROM assistant_drafts WHERE thread_id=?", (tid,)
         ).fetchone()
@@ -254,7 +282,7 @@ def history(store, owner, tid, limit=50, before=None):
         "thread": thread,
         "messages": [message(row) for row in reversed(rows[:limit])],
         "before": rows[limit - 1]["rowid"] if len(rows) > limit else None,
-        "actions": [preview(row) for row in actions],
+        "actions": prepared_actions,
         "draft": dict(draft) if draft else {"content": "", "revision": 0},
     }
 

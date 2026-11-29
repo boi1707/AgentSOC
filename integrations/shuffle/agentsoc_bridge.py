@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-CALLBACK_PATTERN = re.compile(r"(?:as|ac):[ai]:[a-f0-9]{32}")
+CALLBACK_PATTERN = re.compile(r"(?:as:[ai]:[a-f0-9]{32}|ac:[ai]:[a-f0-9]{32}(?::[a-f0-9]{16})?)")
 
 
 def verify_telegram_ingress(headers, webhook_secret):
@@ -33,7 +33,9 @@ def trusted_callback_request(headers, update, webhook_secret, signing_secret, **
     return callback_request(update, signing_secret, **kwargs)
 
 
-def callback_request(update, secret, *, language="en", now=None, dry_run_required=False):
+def callback_request(
+    update, secret, *, language="en", now=None, dry_run_required=False, expected_response_mode=None
+):
     """Call only after ingress verification. Never accept identity from query parameters."""
     button = update.get("callback_query")
     message = button.get("message", {}) if button else update.get("message", {})
@@ -57,6 +59,8 @@ def callback_request(update, secret, *, language="en", now=None, dry_run_require
     }
     if button:
         payload.update(callback_data=button["data"], callback_query_id=str(button["id"]))
+    if expected_response_mode is not None:
+        payload["expected_response_mode"] = expected_response_mode
     if dry_run_required:
         payload["dry_run_required"] = True
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -75,18 +79,9 @@ def callback_request(update, secret, *, language="en", now=None, dry_run_require
 def notification_text(event):
     """Plain Telegram text; do not enable Markdown/HTML parsing of incident content."""
     if event["event"].startswith("response."):
-        return (
-            f"AgentSOC {event['case_id']}\n"
-            + (
-                f"Automatic response: {event['event']} · {event['policy_id']}\n"
-                f"Verification: {event['verification_status']}\n"
-                if event.get("authorization") == "policy"
-                else f"Decision: {event['decision']}\n"
-            )
-            + f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
-            f"Event: {event['event_id']}"
-            + ("\nTraffic enforcement: not independently verified." if event["mode"] == "pfsense" else "")
-        )
+        from integrations.shuffle.response_labels import response_text
+
+        return response_text(event)
     p = event["proposal"]
     auto = p.get("automation")
     text = (
@@ -213,8 +208,13 @@ def query_text(result):
     if "copilot_action" in result:
         action = result["copilot_action"]
         if action["status"] != "prepared":
-            return f"Intent {action['id']}: {action['status']}; {action['mode']}; blocked=false" + (
-                "; traffic enforcement not independently verified" if action["mode"] == "pfsense" else ""
+            from integrations.shuffle.response_labels import state_label
+
+            return (
+                "AgentSOC ? "
+                + state_label(action["status"], result.get("language", "vi"))
+                + f"\nMode: {action['mode']}\nTechnical details ? Intent: {action['id']} ? Status: {action['status']}"
+                + ("\nIndependent traffic verification: Not recorded" if action["mode"] == "pfsense" else "")
             )
         decision = result.get("confirmation_decision")
         commands = [decision] if decision in {"approve", "reject"} else ["approve", "reject"]
@@ -227,7 +227,7 @@ def query_text(result):
             f"Gaps: {'; '.join(action['evidence_gaps'])}\n"
             + (f"Firewall: {action['firewall_identity']}\n" if action.get("firewall_identity") else "")
             + f"Justification: {action['justification']}\n"
-            f"Expires (Unix): {action['expires']} · duration {action['ttl']} seconds\n"
+            f"Approval deadline (Unix): {action['expires']} · duration {action['ttl']} seconds\n"
         )
         return details[: 3500 - len(suffix)].rstrip() + suffix
     if "status" in result:
@@ -291,7 +291,12 @@ def query_reply(result):
         body["reply_markup"] = {
             "inline_keyboard": [
                 [
-                    {"text": label, "callback_data": f"ac:{code}:" + action["id"]}
+                    {
+                        "text": label,
+                        "callback_data": f"ac:{code}:"
+                        + action["id"]
+                        + (":" + action["preview_fingerprint"] if action["mode"] == "pfsense" else ""),
+                    }
                     for choice, label, code in controls
                     if decision is None or choice == decision
                 ]

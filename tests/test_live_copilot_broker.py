@@ -202,14 +202,17 @@ def test_copilot_managed_worker_round_trip_with_real_php_protocol(
         assert intent["mode"] == "pfsense" and intent["firewall_identity"] == "lab-firewall"
         assert not table.exists()
         if channel == "telegram":
+            settings.telegram_live_response_enabled = True
             code = web.post(url + "/telegram-link").json()["code"]
             telegram(web, settings, "/link " + code, "link")
+            telegram(web, settings, "/select " + aid, "select-live", expected_response_mode="pfsense")
             update = telegram(
                 web,
                 settings,
                 "/callback",
                 "approved",
-                callback_data="ac:a:" + aid,
+                expected_response_mode="pfsense",
+                callback_data="ac:a:" + aid + ":" + intent["preview_fingerprint"],
                 callback_query_id="test-callback",
             ).json()
             queued = update["copilot_action"]

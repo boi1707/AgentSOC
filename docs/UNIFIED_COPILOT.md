@@ -59,3 +59,7 @@ For rollback, take a consistent SQLite backup, then start the previous matching 
 ## Future pfSense enforcement
 
 Live writes require a separately approved design with conditional writes or independently enforced ownership, a dedicated alias, fresh target and evidence checks, durable leases and TTL, owned-only removal, restart reconciliation, and independent checks of rule application and observed traffic. The read-only REST adapter can inspect alias and runtime state. The current contract does not establish conditional updates or traffic-level verification. Keep writes disabled unless those capabilities are verified against the exact deployed pfSense API.
+
+## Unified live response upgrade
+
+See the [live response release runbook](UNIFIED_LIVE_RESPONSE_UX.md) for the default-off Telegram live flags, signed mode and preview binding, database v8, gateway lifecycle ordering, and coordinated rollout/rollback. Stage the complete `integrations/shuffle/` directory with the poller and gateway because the shared formatter now imports sibling modules. Direct Shuffle sends bypass gateway monotonic handling; forward complete live lifecycle envelopes through the upgraded gateway. Preserve existing secrets, databases, ledgers, offsets and broker journal.

@@ -3,6 +3,7 @@
   "callback_secret": "<matching-agentsoc-shuffle-callback-secret>",
   "agent_url": "http://10.8.0.1:8000",
   "language": "vi",
+  "live_response_enabled": false,
   "users": {
     "111": "example-operator-one",
     "222": "example-operator-two"

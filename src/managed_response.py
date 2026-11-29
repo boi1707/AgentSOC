@@ -114,18 +114,32 @@ class ManagedResponse:
             return
         self.probe_after = now + 8
         valid_until = 0
+        reason = "admission_disabled_or_acceptance_invalid"
         if self.accepting:
             try:
                 observed = self.transport.observe(PROBE_ID, "10.100.27.10")
                 if not observed.suspended and observed.lease_status is None:
                     valid_until = now + 20
-            except (PermanentMutation, RetryableMutation, UnknownMutation):
-                pass
+                    reason = None
+                else:
+                    reason = "broker_suspended" if observed.suspended else "unexpected_probe_lease"
+            except BrokerReconciliation:
+                reason = "broker_identity_ruleset_or_ownership_conflict"
+            except PermanentMutation:
+                reason = "broker_authorization_or_identity_failed"
+            except RetryableMutation:
+                reason = "broker_unreachable_or_tls_failed"
+            except UnknownMutation:
+                reason = "broker_observation_unknown"
         with self.store.connect() as db:
             db.execute(
                 """INSERT INTO pfsense_broker_readiness VALUES(?,?,?) ON CONFLICT(identity)
                    DO UPDATE SET ruleset=excluded.ruleset,ready_until=excluded.ready_until""",
                 (self.identity, self.ruleset, valid_until),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO pfsense_broker_diagnostics VALUES(?,?,?)",
+                (self.identity, reason, now),
             )
 
     @staticmethod
@@ -781,6 +795,11 @@ class ManagedResponse:
             "verification_status": verification,
             "completed_at": now,
         }
+        from integrations.shuffle.lifecycle import stamp
+
+        stamp(db, payload)
+        event_id += ":" + str(payload["lifecycle_sequence"])
+        payload["event_id"] = event_id
         action = db.execute("SELECT action,actor FROM actions WHERE id=?", (lease["action_id"],)).fetchone()
         payload.update(authorization(action))
         db.execute(

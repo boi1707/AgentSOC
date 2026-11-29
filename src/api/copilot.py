@@ -183,3 +183,30 @@ def confirm(tid: str, iid: str, payload: Confirm, request: Request, actor=Depend
             payload.decision,
         ),
     )
+
+
+class TrafficObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    lease_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    target: str = Field(max_length=15)
+    destination: str = Field(max_length=15)
+    baseline: bool | None = Field(default=None, strict=True)
+    baseline_at: float | None = None
+    interruption: bool | None = Field(default=None, strict=True)
+    interruption_at: float | None = None
+    recovery: bool | None = Field(default=None, strict=True)
+    recovery_at: float | None = None
+    provenance: str = Field(min_length=8, max_length=1000)
+
+
+@router.post("/{tid}/actions/{iid}/traffic-observations")
+def traffic_observation(
+    tid: str, iid: str, payload: TrafficObservation, request: Request, actor=Depends(auth.require("approver"))
+):
+    from src.traffic_evidence import record
+
+    return safe(
+        request,
+        record(store(request), request.app.state.settings, actor.username, tid, iid, payload.model_dump()),
+    )

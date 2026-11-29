@@ -97,8 +97,8 @@ def test_pr18_lifecycle_is_queued_for_the_configured_recipients(db_path, kind, s
     for row in outbox:
         body = json.loads(row["body"])
         assert "reply_markup" not in body and "parse_mode" not in body
-        assert status in body["text"] and "Blocked: False" in body["text"]
-        assert "not independently verified" in body["text"]
+        assert status in body["text"] and "Blocked: False" not in body["text"]
+        assert "Xác minh lưu lượng độc lập: Chưa ghi nhận" in body["text"]
 
 
 def test_accepts_unmodified_pr18_outbox_payloads(db_path, settings):

@@ -113,3 +113,7 @@ Shuffle/Telegram HTTP and is classified **MOCKED**, not a live workflow validati
 3. Use a legitimate received lab incident whose stored verdict is `review`. Prepare a manual response with human justification. Typing Approve without selection must present no control. Use `/select INTENT_ID`, type Approve, and verify that only the selected intent can be confirmed.
 4. Click the delivered button with a valid identity. Repeat the same callback, retry from Web, and try a forged and an expired callback. Verify exactly one dry-run action, `blocked=false`, and one result outbox event. Repeat with Reject on a fresh incident.
 5. Compare the case status in Web, Telegram and the same TheHive remote case. Verify the original Judge verdict before and after. Run migration and rollback on disposable database copies as described in the [Copilot guide](../../docs/UNIFIED_COPILOT.md#deployment-and-rollback).
+
+## Unified live response upgrade
+
+See the [live response release runbook](../../docs/UNIFIED_LIVE_RESPONSE_UX.md) for the default-off Telegram live flags, signed mode and preview binding, database v8, gateway lifecycle ordering, and coordinated rollout/rollback. Stage the complete `integrations/shuffle/` directory with the poller and gateway because the shared formatter now imports sibling modules. Direct Shuffle sends bypass gateway monotonic handling; forward complete live lifecycle envelopes through the upgraded gateway. Preserve existing secrets, databases, ledgers, offsets and broker journal.

@@ -17,6 +17,12 @@ V3_TABLES = {"managed_block_leases"}
 V4_TABLES = {"vt_hash_jobs", "vt_hash_cache"}
 V6_TABLES = {"pfsense_broker_readiness"}
 V7_TABLES = {"automatic_responses"}
+V8_TABLES = {
+    "telegram_response_previews",
+    "response_event_sequences",
+    "operator_traffic_observations",
+    "pfsense_broker_diagnostics",
+}
 V5_TABLES = {
     "assistant_threads",
     "assistant_messages",
