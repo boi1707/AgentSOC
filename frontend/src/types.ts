@@ -85,6 +85,17 @@ export interface Incident {
     expires: number;
     eligible: boolean;
     ineligibility_reason: string | null;
+    automation?: {
+      eligible: boolean;
+      handled: boolean;
+      reason: string;
+      status?: string | null;
+      mode?: string | null;
+      verification_status?: string | null;
+      expires_at?: number | null;
+      expired?: boolean;
+      target?: string | null;
+    };
   };
   target: string | null;
 }

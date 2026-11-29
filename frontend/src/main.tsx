@@ -960,6 +960,12 @@ function IncidentPage() {
     [selectedRun, setSelectedRun] = useState<Run>();
   const analyst = actor.role !== "viewer";
   const approver = ["admin", "approver"].includes(actor.role);
+  const automation = d?.proposal.automation;
+  const manualReview =
+    approver &&
+    d?.status === "pending" &&
+    d.workflow_status !== "closed" &&
+    !automation?.handled;
   async function write(path: string, body: unknown, method = "POST") {
     setBusy(true);
     setError("");
@@ -1245,7 +1251,9 @@ function IncidentPage() {
                   <div className="side-content">
                     <label>{t("Proposed target")}</label>
                     <div className="target mono">
-                      {d.target ?? t("No eligible target")}
+                      {automation?.target ??
+                        d.target ??
+                        t("No eligible target")}
                     </div>
                     <label>{t("Action")}</label>
                     <p>{t("Block cited network source")}</p>
@@ -1257,6 +1265,43 @@ function IncidentPage() {
                     <p>
                       <Badge value={d.status} />
                     </p>
+                    {automation && (
+                      <div className="muted small">
+                        <p>
+                          {t(
+                            automation.handled
+                              ? "Automatic response"
+                              : "Manual review",
+                          )}{" "}
+                          · {t(automation.reason)}
+                        </p>
+                        {automation.status && (
+                          <p>
+                            <Badge value={automation.status} /> ·{" "}
+                            {t(
+                              automation.verification_status ?? "not_verified",
+                            )}
+                          </p>
+                        )}
+                        {automation.expires_at && (
+                          <p>
+                            {t(
+                              automation.expired
+                                ? "Lease expired"
+                                : "Managed expiry",
+                            )}{" "}
+                            · {stamp(automation.expires_at)}
+                          </p>
+                        )}
+                        {automation.mode === "pfsense" && (
+                          <p>
+                            {t(
+                              "Traffic enforcement not independently verified",
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <label>{t("Proposal expires")}</label>
                     <p>{stamp(d.proposal.expires)}</p>
                     <p className="mono small">{d.proposal.id}</p>
@@ -1271,7 +1316,7 @@ function IncidentPage() {
                         "Target and eligibility are validated again on the server. SSH requires a live verdict and human approval.",
                       )}
                     </p>
-                    {approver && d.status === "pending" && (
+                    {manualReview && (
                       <div className="response-buttons">
                         <button
                           className="primary"

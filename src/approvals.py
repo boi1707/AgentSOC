@@ -29,7 +29,9 @@ def validate(case, run, expected_run, decision, settings, *, now=None):
     return None
 
 
-def proposal(store, settings, case, *, run=None):
+def proposal(store, settings, case, *, run=None, db=None):
+    from .automatic_response import status as automatic_status
+
     run = run or (store.get_run(case["latest_run_id"]) if case["latest_run_id"] else None)
     created = (run.get("finished") or run["created"]) if run else case["created"]
     target, eligible, reason = None, False, None
@@ -49,7 +51,7 @@ def proposal(store, settings, case, *, run=None):
         reason = exc.detail
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         target, reason = None, "Case is not eligible under managed response policy"
-    return {
+    result = {
         "id": case["latest_run_id"] or case["id"],
         "incident_id": case["id"],
         "run_id": case["latest_run_id"],
@@ -64,6 +66,10 @@ def proposal(store, settings, case, *, run=None):
         "mode": MANAGED_MODE if simulation else settings.response_mode,
         "blocked": case["status"] == "blocked",
     }
+    automation = automatic_status(store, settings, case, db)
+    if automation is not None:
+        result["automation"] = automation
+    return result
 
 
 def decide(store, settings, cid, decision, run_id, actor, *, authenticated=False):
