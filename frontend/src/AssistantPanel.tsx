@@ -816,7 +816,10 @@ export function AssistantPanel({
                 </p>
                 <p>
                   {label("Source", "Nguồn")} {item.target} ·{" "}
-                  {item.original_judge_verdict} · {item.approval_policy}
+                  {t(item.original_judge_verdict)} ·{" "}
+                  {item.approval_policy === "manual_analyst"
+                    ? label("Manual analyst", "Chuyên viên xác nhận")
+                    : label("Standard approval", "Duyệt tiêu chuẩn")}
                 </p>
                 <p>
                   {t("Evidence citations")} {item.evidence_ids.join(", ")}

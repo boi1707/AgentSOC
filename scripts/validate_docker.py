@@ -220,7 +220,8 @@ def run(image, previous_image, report_path):
                 image,
                 "python",
                 "-c",
-                "import sys; assert sys.version_info[:2]==(3,12); print(sys.version.split()[0])",
+                "import sys; from integrations.shuffle import lifecycle, response_labels; "
+                "assert sys.version_info[:2]==(3,12); print(sys.version.split()[0])",
             )
             report["checks"]["python"] = version
             advance(report, "legacy_port_diagnostics")

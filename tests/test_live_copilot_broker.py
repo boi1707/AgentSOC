@@ -133,7 +133,8 @@ def test_live_admission_gates_and_worker_fail_closed(console, settings, live_set
             if gate == "stale_evidence":
                 with repo.connect() as db:
                     db.execute("UPDATE inbox SET provenance='legacy' WHERE id='n1'")
-            now += 1
+            # The simulated worker clock must follow the real API admission timestamp.
+            now = max(now + 1, time.time())
             assert running.tick_managed()
             result = web.get(url).json()["actions"][0]
             assert result["status"] == ("reconciliation_required" if gate == "ownership" else "block_failed")

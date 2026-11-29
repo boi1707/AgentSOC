@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-client 
 COPY requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock
 COPY src ./src
+COPY integrations/shuffle ./integrations/shuffle
 COPY scripts ./scripts
 COPY datasets/demo.jsonl ./datasets/demo.jsonl
 COPY --from=console /console/dist ./frontend/dist

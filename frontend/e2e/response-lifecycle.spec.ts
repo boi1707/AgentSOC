@@ -25,7 +25,6 @@ test("response timing, authoritative countdown and cross-channel refresh", async
     .fill("e2e-review-fixture-not-a-live-secret");
   await page.getByRole("button", { name: "Sign in to workspace" }).click();
   await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
-  await page.getByRole("button", { name: "New Chat", exact: true }).click();
   const deadline = Math.floor(Date.now() / 1000) + 900;
   let status = "prepared";
   let active = false;
@@ -75,6 +74,7 @@ test("response timing, authoritative countdown and cross-channel refresh", async
       },
     });
   });
+  await page.getByRole("button", { name: "New Chat", exact: true }).click();
   await expect(
     page.getByText("Configured lease duration: 1 minute"),
   ).toBeVisible();
@@ -92,6 +92,10 @@ test("response timing, authoritative countdown and cross-channel refresh", async
     page.getByRole("status").filter({ hasText: "Runtime block verified" }),
   ).toBeVisible({ timeout: 10000 });
   await expect(page.getByTestId("lease-countdown")).toBeVisible();
+  await page.screenshot({
+    path: "test-results/response-lifecycle.png",
+    fullPage: true,
+  });
   status = "runtime_unblock_verified";
   active = false;
   await expect(

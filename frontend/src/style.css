@@ -1612,3 +1612,4 @@ footer {
 .response-lifecycle details label { display: grid; gap: 5px; margin-block: 8px; }
 .assistant-action { margin-block: 10px; background: #0c162280; }
 .assistant-action > .mono { font-size: 11px; }
+.assistant-messages article.assistant-action { padding: 12px; }

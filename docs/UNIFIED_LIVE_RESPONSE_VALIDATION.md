@@ -7,7 +7,7 @@ Date: 2026-11-29 (Asia/Bangkok). Dedicated worktree from PR #23; original dirty 
 | Check | Result |
 | --- | --- |
 | Python 3.14 full suite, pinned dependencies, fake PHP broker | 781 passed, 2 failed, 1 skipped (230.88s); failures are existing short-deadline Wazuh retrieval timing tests |
-| Python 3.12 full suite, pinned dependencies, fake PHP broker | Final run in progress |
+| Python 3.12 full suite, pinned dependencies, fake PHP broker | 782 passed, 1 simulated-clock fixture failure, 1 skipped (218.06s); fixture corrected, all 6 PHP-backed tests then passed |
 | Ruff lint and format | Passed; 102 Python files formatted |
 | Frontend typecheck / ESLint / production build | Passed |
 | Playwright Chromium | 10 passed (39.7 seconds) |
@@ -15,10 +15,12 @@ Date: 2026-11-29 (Asia/Bangkok). Dedicated worktree from PR #23; original dirty 
 | PHP syntax | All five broker PHP files passed |
 | Shell syntax | Setup, alert, leak, RC staging and broker scripts passed |
 | Offline replay | Passed: 2 alerts, 6 ledger calls; no cloud or SSH |
-| Docker runtime / image rollback / RC namespace | Docker CLI unavailable locally; GitHub CI still required |
+| Docker runtime / image rollback / RC namespace | Linux CI runtime/migration/rollback passed; RC image initially omitted shared modules, packaging corrected; final CI pending |
 | Actual appliance / Telegram delivery / traffic / reboot | Not executed; operator acceptance required |
 
 The paid-provider test remains disabled. Local tests use isolated fixtures, disposable SQLite, mock HTTPS transports and a fake PHP PF table. Live response settings in tests do not contact the firewall. Earlier intermediate runs exposed obsolete text assertions and an inherited Playwright route teardown race; both were corrected. Existing timing-sensitive Wazuh retrieval assertions failed locally even in the final sequential Python 3.14 run: the 500ms simulated body-phase test expired in TLS, and the 250ms shared-deadline test expired before issuing a query. Production retrieval behavior and deadline thresholds are unchanged. Linux CI remains required. The final pinned Python suites run sequentially. On Windows the launcher preloads sqlite3 and uses pytest `--capture=sys` with a PTY to avoid local DLL/import and subprocess handle issues. No production credentials, configuration or data were used.
+
+Linux CI on the initial implementation passed both full Python matrix jobs and the PHP broker job. It identified a missing shared-module COPY in the external-service image and a browser fixture registration race; both are corrected, with an additional main-image import smoke check. The local PHP admission fixture now advances its simulated worker clock after the real API timestamp. Final revision CI is required.
 
 ## Validation commands
 
@@ -49,6 +51,7 @@ Remaining actual acceptance: authorized short live leases from both channels/pol
 ## Changed files
 
 - `.env.example`
+- `Dockerfile`
 - `README.md`
 - `docs/UNIFIED_COPILOT.md`
 - `docs/UNIFIED_LIVE_RESPONSE_UX.md`
@@ -60,6 +63,7 @@ Remaining actual acceptance: authorized short live leases from both channels/pol
 - `frontend/src/style.css`
 - `integrations/notification_gateway/README.md`
 - `integrations/notification_gateway/notify_gateway.py`
+- `integrations/rc_staging/Dockerfile`
 - `integrations/shuffle/WORKFLOWS.md`
 - `integrations/shuffle/agentsoc_bridge.py`
 - `integrations/shuffle/lifecycle.py`
