@@ -74,6 +74,10 @@ class Settings:
     telegram_users: dict = field(default_factory=dict)
     telegram_notify_chats: tuple = ()
     proposal_ttl: int = 86400
+    auto_response_mode: str = "disabled"
+    auto_response_rule_ids: tuple[str, ...] = ()
+    auto_response_ttl: int = 120
+    auto_response_confidence: float = 0.95
     pfsense_live_enabled: bool = False
     pfsense_broker_url: str = ""
     pfsense_broker_acceptance_file: str = ""
@@ -152,6 +156,14 @@ class Settings:
                 x.strip() for x in os.getenv("TELEGRAM_NOTIFY_CHATS", "").split(",") if x.strip()
             ),
             proposal_ttl=int(os.getenv("PROPOSAL_TTL_SECONDS", "86400")),
+            auto_response_mode=os.getenv("AUTO_RESPONSE_MODE", "disabled"),
+            auto_response_rule_ids=tuple(
+                part.strip() for part in os.environ["AUTO_RESPONSE_RULE_IDS"].split(",")
+            )
+            if os.getenv("AUTO_RESPONSE_RULE_IDS")
+            else (),
+            auto_response_ttl=int(os.getenv("AUTO_RESPONSE_TTL_SECONDS", "120")),
+            auto_response_confidence=float(os.getenv("AUTO_RESPONSE_MIN_CONFIDENCE", "0.95")),
             pfsense_live_enabled=os.getenv("PFSENSE_LIVE_ENABLED", "0") == "1",
             pfsense_broker_url=os.getenv("PFSENSE_BROKER_URL", ""),
             pfsense_broker_acceptance_file=os.getenv("PFSENSE_BROKER_ACCEPTANCE_FILE", ""),
@@ -291,6 +303,9 @@ class Settings:
                     f"pfSense mutation is unavailable ({PFSENSE_WRITE_BLOCKER}); keep PFSENSE_LIVE_ENABLED=0"
                 )
         PfSenseAdapter.validate_settings(self)
+        from .automatic_response import validate_settings as validate_automatic_response
+
+        validate_automatic_response(self)
         if self.llm_mode not in {"mock", "live"} or self.response_mode not in {"dry-run", "ssh", "pfsense"}:
             raise ValueError("Invalid LLM_MODE or RESPONSE_MODE")
         if self.llm_mode == "live":

@@ -4,10 +4,10 @@ from .anon import Anon
 from .approvals import proposal
 
 
-def proposal_event(store, settings, case, *, run=None):
+def proposal_event(store, settings, case, *, run=None, db=None):
     from .api.v1 import scrub
 
-    p = proposal(store, settings, case, run=run)
+    p = proposal(store, settings, case, run=run, db=db)
     alerts = case["incident"].get("alerts", [])
     level = max((int(a.get("level", 0)) for a in alerts), default=0)
     severity = next(

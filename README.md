@@ -348,6 +348,7 @@ không gửi Telegram, chạy SSH thật hoặc tiêu tiền cloud API. Live int
 - [Kiến trúc và trạng thái](docs/ARCHITECTURE.md)
 - [Khảo sát AgentSOC/AiSOC, SHA và license](docs/ARCHITECTURE_COMPARISON.md)
 - [Triển khai cùng hạ tầng hiện hữu](docs/DEPLOYMENT.md)
+- [Ứng phó tự động theo chính sách lab, nghiệm thu và rollback](docs/AUTOMATIC_RESPONSE.md)
 - [Migration, backup, rollback và tương thích](docs/UPGRADE.md)
 - [Phạm vi nghiệm thu](docs/IMPLEMENTATION.md)
 - [Kết quả kiểm thử local và các mục chưa xác minh](docs/VALIDATION.md)

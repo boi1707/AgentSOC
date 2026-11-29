@@ -173,6 +173,8 @@ class ManagedResponse:
             raise ValueError("Managed response requires original cited alerts")
 
     def still_eligible(self, db, lease):
+        from . import automatic_response
+
         case_row = db.execute("SELECT * FROM cases WHERE id=?", (lease["case_id"],)).fetchone()
         run = db.execute("SELECT * FROM runs WHERE id=?", (lease["run_id"],)).fetchone()
         if (
@@ -184,10 +186,13 @@ class ManagedResponse:
             or self.clock() >= run["finished"] + self.settings.proposal_ttl
             or case_row["workflow_status"] == "closed"
             or case_row["latest_run_id"] != lease["run_id"]
-            or not self.authorized(db, lease["approved_by"])
         ):
             return False
         case = self.store.decode(case_row)
+        if lease["approved_by"] == automatic_response.ACTOR:
+            return self.mode == LIVE_MODE and automatic_response.still_eligible(db, self, lease, case, run)
+        if not self.authorized(db, lease["approved_by"]):
+            return False
         if self.mode == LIVE_MODE:
             from fastapi import HTTPException
 
@@ -427,6 +432,8 @@ class ManagedResponse:
         self.stage(db, lease, "unblock_pending")
 
     def stop_activation(self, db, lease, now, reason):
+        from .automatic_response import ACTOR
+
         status = "action_unknown" if lease["ownership_marker"] else "block_failed"
         self.stage(db, lease, status, completed_at=now)
         self.store.audit("managed-worker", "response.activation_cancelled", lease["case_id"], reason, db=db)
@@ -435,6 +442,11 @@ class ManagedResponse:
         if lease["ownership_marker"]:
             self.start_cleanup(db, lease, now)
         else:
+            if lease["approved_by"] == ACTOR:
+                db.execute(
+                    "UPDATE cases SET status='pending' WHERE id=? AND latest_run_id=? AND workflow_status='review'",
+                    (lease["case_id"], lease["run_id"]),
+                )
             lease["desired_state"] = "absent"
             db.execute(
                 """UPDATE managed_block_leases SET desired_state='absent', next_retry_at=-1
@@ -677,16 +689,21 @@ class ManagedResponse:
         self.check_deadline(deadline)
 
     def check_cleanup(self, lease, deadline):
+        from . import automatic_response
+
         with self.owned_transaction(lease) as db:
             self.check_identity(lease)
             self.check_deadline(deadline)
-            if (
-                self.mode == LIVE_MODE
-                and not db.execute(
+            if self.mode != LIVE_MODE:
+                return
+            if lease["approved_by"] == automatic_response.ACTOR:
+                binding = automatic_response.bound(automatic_response.receipt(db, lease), self)
+            else:
+                binding = db.execute(
                     "SELECT 1 FROM assistant_action_intents WHERE id=? AND firewall_identity=? AND firewall_ruleset=?",
                     (lease["proposal_id"], self.identity, self.ruleset),
                 ).fetchone()
-            ):
+            if not binding:
                 raise UnsafeObservation
 
     def finish_cleanup(self, db, lease, status, observed):
@@ -745,6 +762,8 @@ class ManagedResponse:
         self.store.queue_response(db, action)
 
     def lifecycle_event(self, db, lease, name, status, now, verification="not_verified"):
+        from .automatic_response import authorization
+
         event_id = f"{lease['id']}:{name}"
         payload = {
             "schema_version": 1,
@@ -762,6 +781,8 @@ class ManagedResponse:
             "verification_status": verification,
             "completed_at": now,
         }
+        action = db.execute("SELECT action,actor FROM actions WHERE id=?", (lease["action_id"],)).fetchone()
+        payload.update(authorization(action))
         db.execute(
             """INSERT OR IGNORE INTO notification_outbox(id,case_id,payload,status,available)
                VALUES(?,?,?,?,?)""",

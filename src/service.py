@@ -286,7 +286,7 @@ class Service:
             from .notifications import proposal_event
 
             case = self.store.get(cid)
-            if case and not case["synthetic"]:
+            if case and not case["synthetic"] and case["status"] == "pending":
                 event = proposal_event(self.store, self.settings, case)
                 with self.store.connect() as db:
                     db.execute(

@@ -211,4 +211,15 @@ def _apply(db, *, host_ips=None):
         "CREATE TABLE IF NOT EXISTS pfsense_broker_readiness(identity TEXT PRIMARY KEY,ruleset TEXT NOT NULL,ready_until REAL NOT NULL)"
     )
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(6,?)", (time.time(),))
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS automatic_responses(
+           run_id TEXT PRIMARY KEY REFERENCES runs(id),case_id TEXT NOT NULL REFERENCES cases(id),
+           policy_hash TEXT NOT NULL,reason TEXT NOT NULL,action_id INTEGER UNIQUE REFERENCES actions(id),
+           lease_id TEXT UNIQUE,firewall_identity TEXT,firewall_ruleset TEXT)"""
+    )
+    db.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS automatic_action_per_case
+           ON automatic_responses(case_id) WHERE action_id IS NOT NULL"""
+    )
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(7,?)", (time.time(),))
     db.commit()
