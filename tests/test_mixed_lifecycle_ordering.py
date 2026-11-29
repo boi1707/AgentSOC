@@ -105,6 +105,22 @@ def test_reconstruction_is_independent_of_receipt_timestamps_and_enumeration(tmp
         assert metadata["producer"]["lifecycle_sequence"] == 1
 
 
+def test_delayed_legacy_removal_cannot_clear_reconciliation_without_expiry(db_path, monkeypatch):
+    events = reproduction()
+    for payload in (events[0], events[1], events[3]):
+        gateway.ingest(db_path, CONFIG, payload)
+        gateway.init_db(db_path)
+    current, metadata = projection(db_path)
+    assert current["status"] == "reconciliation_required"
+    assert metadata["producer"]["lifecycle_sequence"] == 1
+    sent = drain(db_path, monkeypatch)
+    assert len(sent) == 6
+    for item in sent:
+        assert "Reconciliation required" in item["text"]
+        if "Sequence: legacy" in item["text"]:
+            assert item["text"].startswith("ORDERING UNCERTAIN")
+
+
 def test_newer_valid_sequence_resolves_producer_reconciliation(db_path, monkeypatch):
     for payload in reproduction():
         gateway.ingest(db_path, CONFIG, payload)

@@ -35,15 +35,15 @@ events and durable metadata; retries always re-render original events against cu
 
 ## Follow-up regression results
 
-- Focused gateway/lifecycle suite on the final code: 76 passed (8.83s), including 14 new mixed-version cases.
-- Full pinned local Python 3.14 run with 13 new mixed-version cases: 794 passed, 2 existing Wazuh deadline timing failures, 1 paid-provider skip (222.52s). The added retained-membership case and final retry refinement pass in the 76-case focused run. Full Python 3.12 run is in progress with fake-PF PHP fixtures.
+- Focused gateway/lifecycle suite on the final code: 77 passed (4.89s), including 15 new mixed-version cases.
+- Full pinned local Python 3.14 run with 13 new mixed-version cases: 794 passed, 2 existing Wazuh deadline timing failures (`test_shared_deadline_bounds_both_queries`, `test_slow_body_cannot_extend_deadline`), 1 paid-provider skip (222.52s). The final 77-case focused run also covers retained membership and the three-event case without expiry. Full Python 3.12 with fake-PF PHP fixtures: 797 passed, 1 paid-provider skip (189.90s).
 - Frontend typecheck, lint and production build: passed. Playwright: 10 passed (35.0s).
 - PHP fake-PF broker suite and shell syntax: passed.
-- Full GitHub CI: pending push of the follow-up; Docker unavailable on this Windows host.
+- Full GitHub CI: running on the follow-up branch; Docker unavailable on this Windows host. An intermediate run passed both Python matrices, PHP and Docker/runtime/rollback/staging, but the unchanged browser fixture encountered a transient route.fetch ECONNRESET; the final test commit triggers the complete suite again.
 
 `tests/test_mixed_lifecycle_ordering.py` covers the exact four events in English/Vietnamese,
 restart after every event, all 24 enumeration orders with inverted receipt timestamps,
-legacy failures and retained membership after sequenced removal, higher-sequence resolution, retained sequence
+the three-event variant without expiry, legacy failures and retained membership after sequenced removal, higher-sequence resolution, retained sequence
 high-water marks, duplicate and distinct legacy IDs, independent rate-limit/delivery
 receipts, stale-body retry reformatting twice, PR23-ledger migration, old-gateway rollback
 writes, and re-upgrade from an already-corrupted PR24 projection. Assertions inspect persisted
