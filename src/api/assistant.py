@@ -46,6 +46,7 @@ class TelegramCommand(BaseModel):
     language: str = Field(default="en", pattern="^(en|vi)$")
     callback_data: str | None = Field(default=None, max_length=64)
     callback_query_id: str | None = Field(default=None, max_length=128)
+    dry_run_required: bool = Field(default=False, strict=True)
 
 
 @router.post("/integrations/telegram")
@@ -93,6 +94,10 @@ async def telegram(request: Request):
             "INSERT INTO callback_receipts VALUES(?,?,?,NULL)", (payload.update_id, time.time(), digest)
         )
     try:
+        if payload.dry_run_required and (
+            settings.response_mode != "dry-run" or settings.pfsense_live_enabled
+        ):
+            raise HTTPException(409, "Telegram poller response controls require dry-run")
         result = await asyncio.to_thread(dispatch, repo, settings, payload, dict(user))
     except HTTPException as exc:
         result = {"error": {"code": exc.status_code, "message": exc.detail}}
