@@ -20,6 +20,7 @@ router = APIRouter(prefix="/api/v1")
 
 @router.post("/assistant/query")
 def query(payload: Question, request: Request, actor=Depends(auth.principal)):
+    """Stateless evidence API. Persistent chat uses the authenticated thread endpoint."""
     if any(len(item) > 2000 for item in payload.history):
         raise HTTPException(422, "History exceeds budget")
     return safe(request, answer(store(request), request.app.state.settings, payload))
@@ -252,8 +253,10 @@ def conversation_command(repo, settings, payload, owner, command, parts):
         raise HTTPException(422, "Incident ID required")
     if command == "/review" and parts[1:] not in ([], ["24h"]):
         raise HTTPException(422, "Supported review window: 24h")
-    message = " ".join(parts[1:]) if command == "/ask" else payload.command
-    if not message.strip():
+    message = (
+        payload.command.split(maxsplit=1)[1] if command == "/ask" and len(parts) > 1 else payload.command
+    )
+    if not message.strip() or (command == "/ask" and len(parts) < 2):
         raise HTTPException(422, "Question required")
     tid = copilot.telegram_thread(repo, owner, payload)
     question = Question(
