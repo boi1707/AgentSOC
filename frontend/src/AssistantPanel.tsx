@@ -36,6 +36,7 @@ type Citation = {
   normalized: unknown;
 };
 type Answer = {
+  response_kind?: "conversation" | "investigation" | "response";
   language: string;
   summary: string;
   notice: string;
@@ -597,6 +598,8 @@ export function AssistantPanel({
               </p>
             )}
             {messages.map((message) => {
+              const chat = message.answer?.response_kind === "conversation";
+              const isResponse = message.answer?.response_kind === "response";
               const requested = message.answer?.confirmation;
               const intent = current?.actions.find(
                 (item) => item.id === requested?.intent_id,
@@ -615,7 +618,12 @@ export function AssistantPanel({
                         : label("Processing", "Đang xử lý")}
                     </p>
                   )}
-                  {message.answer && (
+                  {chat && (
+                    <p data-testid="copilot-conversation-reply">
+                      {message.answer?.summary}
+                    </p>
+                  )}
+                  {message.answer && !chat && (
                     <>
                       <p>{message.answer.summary}</p>
                       <p className="small muted">{message.answer.notice}</p>
@@ -666,7 +674,7 @@ export function AssistantPanel({
                           )}
                         </p>
                       )}
-                      <h3>{t("Evidence-based facts")}</h3>
+                      {!isResponse && <h3>{t("Evidence-based facts")}</h3>}
                       {message.answer.facts.map((fact) => (
                         <p key={fact.incident_id}>
                           <Link
@@ -733,7 +741,7 @@ export function AssistantPanel({
                           </Link>
                         </p>
                       ))}
-                      <details>
+                      <details hidden={isResponse}>
                         <summary>{t("Evidence citations")}</summary>
                         {message.answer.citations.map((citation) => (
                           <div key={citation.incident_id + citation.id}>
@@ -771,7 +779,7 @@ export function AssistantPanel({
                           ))}
                         </details>
                       )}
-                      <details>
+                      <details hidden={isResponse}>
                         <summary>{t("Stored AI analysis")}</summary>
                         <pre className="json">
                           {JSON.stringify(message.answer.analysis, null, 2)}

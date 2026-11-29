@@ -1,10 +1,31 @@
 """Disposable browser-test server. No seeded outcomes and no external integrations."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
+from json import dumps
 from pathlib import Path
+from unittest.mock import patch
+
+
+def memory_completion(url, *, json, **_):
+    import httpx
+
+    messages = json["messages"]
+    current = messages[-1]["content"]
+    previous = "\n".join(m["content"] for m in messages[1:-1] if m["role"] == "user")
+    marker = re.search(r"\bSOC-MEMORY-2911-X7\b", previous)
+    value = (
+        marker[0] if marker else "Đã ghi nhớ." if "SOC-MEMORY-2911-X7" in current else "No memory fixture."
+    )
+    return httpx.Response(
+        200,
+        request=httpx.Request("POST", url),
+        json={"choices": [{"message": {"content": dumps({"reply": value})}}]},
+    )
 
 
 def main():
@@ -34,11 +55,18 @@ def main():
         )
         import uvicorn
 
+        from src import assistant, copilot
         from src.api.main import create_app
+
+        def converse(question, history, settings):
+            return assistant.converse(
+                question, history, replace(settings, llm_mode="live"), post=memory_completion
+            )
 
         worker = subprocess.Popen([sys.executable, "-m", "src.worker"])
         try:
-            uvicorn.run(create_app(worker=False), host="127.0.0.1", port=8765, access_log=False)
+            with patch.object(copilot, "converse", converse):
+                uvicorn.run(create_app(worker=False), host="127.0.0.1", port=8765, access_log=False)
         finally:
             worker.terminate()
             worker.wait(timeout=10)

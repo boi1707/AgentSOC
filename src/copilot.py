@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .anon import IPV4, IPV6, Anon
-from .assistant import Question, answer, folded, intent
+from .assistant import answer, converse, folded, intent
 from .tools import ToolBlocked, ToolRequest, execute
 
 SCHEMA = (
@@ -52,10 +52,65 @@ def prepare_requested(value):
     )
 
 
+def route_message(command):
+    text = command.strip().strip(" .!?")
+    decision = {"approve": "approve", "phe duyet": "approve", "reject": "reject", "tu choi": "reject"}.get(
+        text
+    )
+    if decision or text in {"confirm", "xac nhan"} or prepare_requested(text):
+        return "response", decision
+    if re.match(r"^/(?:incident|incidents|analyze|why|evidence|review|dangerous|pending|proposals)\b", text):
+        return "investigation", None
+    if re.search(
+        r"\b(?:remember|recall|what did (?:i|you) say|you (?:said|called)|"
+        r"i (?:just )?(?:gave|told|provided|shared)|(?:do not|don't) analy[sz]e|"
+        r"ghi nho|nho lai|vua cung cap|vua noi|hoi thoai nay|khong phan tich)\b",
+        text,
+    ):
+        return "conversation", None
+    if re.fullmatch(r"[a-f0-9]{32}", text) or re.search(
+        r"\b(?:(?:recent|latest|this|that|selected|most dangerous|severe|related) incidents?|"
+        r"(?:show|list|analyze|explain|investigate|review) (?:me )?(?:the )?incidents?|"
+        r"(?:incident|su co) (?:nay|do|nao|gan day|moi nhat|nghiem trong|lien quan|[a-f0-9]{32})|"
+        r"(?:phan tich|giai thich|liet ke) (?:cac )?su co|"
+        r"its (?:source|destination|verdict)|that ip|dia chi nay|stored verdict|"
+        r"(?:matched|triggered) (?:wazuh|snort) rule|pending approvals?|cho duyet|"
+        r"review (?:the )?last 24 hours|ra soat 24 gio|why was this action recommended|"
+        r"vi sao de xuat hanh dong|tai sao.{0,25}hanh dong|"
+        r"why (?:can|can't|cannot|could|is|was).{0,30}block|vi sao.{0,35}chan|"
+        r"(?:explain|analyze|investigate|giai thich|phan tich)\s+[a-f0-9]{32})\b",
+        text,
+    ):
+        return "investigation", None
+    return "conversation", None
+
+
+def previous_exchanges(db, tid, mid, *, scoped=False, cid=None):
+    rows = db.execute(
+        """SELECT content,result FROM assistant_messages
+           WHERE thread_id=? AND rowid<(SELECT rowid FROM assistant_messages WHERE id=?)
+             AND status='completed' AND (?=0 OR incident_id IS ?)
+           ORDER BY rowid DESC LIMIT 24""",
+        (tid, mid, int(scoped), cid),
+    ).fetchall()
+    exchanges = []
+    for row in reversed(rows):
+        result = json.loads(row["result"]) if row["result"] else {}
+        if result.get("response_kind") == "response":
+            continue
+        exchange = {"question": row["content"]}
+        if result.get("model_status") != "unavailable" or result.get("response_kind") != "conversation":
+            reply = result.get("interpretation") or (result.get("fallback") or {}).get("text")
+            if reply or result.get("summary"):
+                exchange["answer"] = reply or result["summary"]
+        exchanges.append(exchange)
+    return exchanges
+
+
 def prepare_from_message(store, settings, owner, tid, cid, raw, content, language):
     from .copilot_actions import prepare
 
-    result = clarification(language)
+    result = clarification(language, kind="response")
     if IPV4.search(raw) or IPV6.search(raw):
         result["summary"] = (
             "Hãy chọn sự cố và kiểm tra địa chỉ nguồn trong biểu mẫu phản ứng."
@@ -230,6 +285,7 @@ def compact_answer(value, settings):
             )
         },
         "facts": facts,
+        "response_kind": "investigation",
         "citations": [
             {k: row[k] for k in ("id", "source", "incident_id")} for row in value["citations"][:40]
         ],
@@ -285,13 +341,8 @@ def related_context(store, settings, cid, owner):
 def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
     if not question.message.strip():
         raise HTTPException(422, "Question required")
-    command = folded(question.message)
-    decision = {
-        "approve": "approve",
-        "phe duyet": "approve",
-        "reject": "reject",
-        "tu choi": "reject",
-    }.get(command.strip(" .!?"))
+    command = folded(question.message).strip()
+    route, decision = route_message(command)
     selected_intent_id = selected_intent_id if decision else None
     body = question.model_dump_json()
     if selected_intent_id:
@@ -312,8 +363,10 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
             previous["status"] == "completed" or (previous["status"] == "pending" and previous["lease"] > now)
         ):
             return message(previous)
-        cid = previous["incident_id"] if previous else specified
-        if not previous and not cid:
+        cid = None
+        if route != "conversation":
+            cid = previous["incident_id"] if previous else specified
+        if not previous and not cid and route != "conversation":
             if re.search(r"\b(?:latest incident|incident moi nhat|su co moi nhat)\b", command):
                 latest = db.execute("SELECT id FROM cases ORDER BY created DESC,id LIMIT 1").fetchone()
                 cid = latest["id"] if latest else None
@@ -353,18 +406,18 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
                 "INSERT INTO assistant_messages VALUES(?,?,?,?,?,?,?,?,?,'pending',NULL)",
                 (mid, tid, key, digest, content, cid, now, now + LEASE, claim),
             )
-        prior = db.execute(
-            """SELECT content FROM assistant_messages WHERE thread_id=? AND id!=? AND status='completed'
-               AND incident_id IS ? ORDER BY rowid DESC LIMIT 4""",
-            (tid, mid, cid),
-        ).fetchall()
+        prior = (
+            previous_exchanges(db, tid, mid, scoped=route == "investigation", cid=cid)
+            if route != "response"
+            else []
+        )
         db.execute(
             "UPDATE assistant_threads SET updated=?,incident_id=COALESCE(?,incident_id) WHERE id=?",
             (now, cid, tid),
         )
     try:
-        if decision or command.strip(" .!?") in {"confirm", "xac nhan"}:
-            result = clarification(question.language)
+        if route == "response" and not prepare_requested(command):
+            result = clarification(question.language, kind="response")
             result["summary"] = (
                 "Hãy chọn một đề xuất đang chờ rồi xác nhận trên thẻ phản ứng."
                 if question.language == "vi"
@@ -384,22 +437,25 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
                         if question.language == "vi"
                         else "Review the selected intent and confirm your decision."
                     )
-        elif prepare_requested(content):
+        elif route == "response":
             result = prepare_from_message(
                 store, settings, owner, tid, cid, question.message, content, question.language
             )
+        elif route == "conversation":
+            result = converse(question.model_copy(update={"message": content}), prior, settings)
         elif not cid and re.search(
             r"\b(?:this incident|its source|that ip|su co nay|dia chi nay)\b", command
         ):
             result = clarification(question.language)
         else:
-            grounded = Question(
-                message=content,
-                language=question.language,
-                incident_id=cid,
-                history=[row["content"] for row in reversed(prior)],
-            )
-            result = compact_answer(answer(store, settings, grounded), settings)
+            grounded = question.model_copy(update={"message": content, "incident_id": cid, "history": []})
+            conversation = [
+                {"role": role, "content": exchange[field]}
+                for exchange in prior[-4:]
+                for role, field in (("user", "question"), ("assistant", "answer"))
+                if field in exchange
+            ]
+            result = compact_answer(answer(store, settings, grounded, conversation=conversation), settings)
             if cid and re.search(
                 r"\b(?:related incidents|investigate further|investigate.*more deeply|su co lien quan)\b",
                 command,
@@ -420,8 +476,9 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
         return message(row)
 
 
-def clarification(language):
+def clarification(language, *, kind="investigation"):
     return {
+        "response_kind": kind,
         "language": language,
         "facts": [],
         "citations": [],
