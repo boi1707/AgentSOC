@@ -1,0 +1,10 @@
+{
+  "token": "<test-bot-token-from-secret-store>",
+  "callback_secret": "<matching-agentsoc-shuffle-callback-secret>",
+  "agent_url": "http://10.8.0.1:8000",
+  "language": "vi",
+  "users": {
+    "111": "example-operator-one",
+    "222": "example-operator-two"
+  }
+}
