@@ -25,7 +25,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from integrations.shuffle.agentsoc_bridge import notification_requests, notification_text
-from integrations.shuffle.lifecycle import advance, historical, position
+from integrations.shuffle.lifecycle import advance, delivery_context, position, restore_current
 
 CONFIG_PATH = os.environ.get("NOTIFY_CONFIG", "/etc/agentsoc-telegram/notify.json")
 BRIDGE_PATH = os.environ.get("BRIDGE_CONFIG", "/etc/agentsoc-telegram/bridge.json")
@@ -135,6 +135,7 @@ def init_db(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with database(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
           event_id TEXT PRIMARY KEY,
           digest TEXT NOT NULL,
@@ -156,11 +157,14 @@ def init_db(path):
         db.execute(
             "CREATE TABLE IF NOT EXISTS lifecycle_current(scope TEXT PRIMARY KEY,payload TEXT NOT NULL)"
         )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS lifecycle_ordering(scope TEXT PRIMARY KEY,payload TEXT NOT NULL)"
+        )
         columns = {r[1] for r in db.execute("PRAGMA table_info(deliveries)")}
         if "lifecycle_scope" not in columns:
             db.execute("ALTER TABLE deliveries ADD COLUMN lifecycle_scope TEXT")
-        # Reconstruct legacy partial order on upgrade without changing event digests or receipts.
-        for row in db.execute("SELECT event_id,payload FROM events ORDER BY received,event_id").fetchall():
+        # Rebuild independent producer authority from immutable events, including ledgers written by older gateways.
+        for row in db.execute("SELECT event_id,payload FROM events ORDER BY event_id").fetchall():
             event = json.loads(row["payload"])
             pos = position(event)
             if pos:
@@ -168,6 +172,7 @@ def init_db(path):
                 db.execute(
                     "UPDATE deliveries SET lifecycle_scope=? WHERE event_id=?", (pos[0], row["event_id"])
                 )
+        restore_current(db)
         db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         # If process crashed after Telegram accepted a send, don't blindly resend.
         db.execute(
@@ -459,11 +464,9 @@ def claim_delivery(path):
                 if pos
                 else None
             )
-            if current and historical(event, json.loads(current[0])):
+            if current:
                 body = json.loads(item["body"])
-                body["text"] = notification_text(
-                    {**event, "historical": True, "current_status": json.loads(current[0])["status"]}
-                )
+                body["text"] = notification_text({**event, **delivery_context(event, json.loads(current[0]))})
                 item["body"] = json.dumps(body, ensure_ascii=False)
                 db.execute(
                     "UPDATE deliveries SET body=? WHERE event_id=? AND chat_id=?",

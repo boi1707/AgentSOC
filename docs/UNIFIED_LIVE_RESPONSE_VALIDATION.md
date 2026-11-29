@@ -1,3 +1,74 @@
+# PR24 mixed-version lifecycle follow-up
+
+Base reviewed revision: `8a7056b475c12e8129b31a7e75b3c09c1770eae6`. Existing draft PR #24,
+same feature branch. The release validation below this section records the earlier release;
+it did not cover the mixed-version bug subsequently found by the operator.
+
+## Operator-reported rehearsal and root cause
+
+The operator reports a successful VPS candidate build, additive/idempotent v7-to-v8 rehearsal,
+PR23 reopening the upgraded copy, and an unchanged production v7 database. The gateway
+rehearsal preserved 114 events and 148 recipient records, reconstructed action 3 as removed,
+and passed normal sequence reordering, duplicate deduplication and simulated 8/8 recipient
+delivery. These are operator-reported results, not production operations performed here.
+
+The additional four-event rehearsal failed: legacy removal, sequenced reconciliation #1,
+delayed legacy expiry, then a distinct legacy removal. The earlier phase comparison rejected
+the expiry but allowed the equal-phase removal to replace the whole current payload and
+lose its producer sequence. Startup replay reproduced the same regression:
+
+```text
+MIXED_DELAYED_EXPIRY: PASS
+MIXED_CURRENT_STATUS: runtime_unblock_verified
+MIXED_LEGACY_SEQUENCE_COMPATIBILITY: FAIL
+MIXED_RESTART_STATUS: runtime_unblock_verified
+MIXED_VERSION_COMPATIBILITY: REVIEW_REQUIRED
+```
+
+A local isolated replay of the reviewed `8a7056b` helper reproduced `runtime_unblock_verified` with `lifecycle_sequence=None`.
+
+The fix keeps independent durable producer authority and conservative legacy observations
+in the additive gateway `lifecycle_ordering` table. Current state is derived from it rather
+than used to recover a producer sequence. Legacy successes cannot replace producer authority;
+legacy failures remain explicit ordering-uncertain warnings. Startup rebuilds from immutable
+events and durable metadata; retries always re-render original events against current state.
+
+## Follow-up regression results
+
+- Focused gateway/lifecycle suite on the final code: 75 passed (5.60s), including 13 new mixed-version cases.
+- Full pinned local Python 3.14 and 3.12 suites: running with fake-PF PHP fixtures.
+- Frontend typecheck, lint and production build: passed. Playwright: 10 passed (35.0s).
+- PHP fake-PF broker suite and shell syntax: passed.
+- Full GitHub CI: pending push of the follow-up; Docker unavailable on this Windows host.
+
+`tests/test_mixed_lifecycle_ordering.py` covers the exact four events in English/Vietnamese,
+restart after every event, all 24 enumeration orders with inverted receipt timestamps,
+legacy failures after sequenced removal, higher-sequence resolution, retained sequence
+high-water marks, duplicate and distinct legacy IDs, independent rate-limit/delivery
+receipts, stale-body retry reformatting twice, PR23-ledger migration, old-gateway rollback
+writes, and re-upgrade from an already-corrupted PR24 projection. Assertions inspect persisted
+producer/current metadata, original hashes/receipts and actual simulated Telegram bodies.
+
+## Changed files and implications
+
+- `integrations/shuffle/lifecycle.py`: durable producer/legacy metadata and derived delivery context.
+- `integrations/notification_gateway/notify_gateway.py`: transactional additive initialization,
+  restart reconstruction and unconditional lifecycle retry rendering.
+- `integrations/shuffle/response_labels.py`: bilingual ordering-uncertain observations and warnings.
+- `tests/test_mixed_lifecycle_ordering.py`: mixed-version regression and migration/rollback coverage.
+- `docs/UNIFIED_LIVE_RESPONSE_UX.md`: authority, uncertainty, upgrade and rollback semantics.
+- `docs/UNIFIED_LIVE_RESPONSE_VALIDATION.md`: exact rehearsal failure and follow-up evidence.
+
+No backend schema change, firewall protocol, automatic policy, approved scope, mTLS or TTL
+cleanup change is included. Already delivered messages cannot be edited retroactively.
+An older gateway can regress displays while running; retain the fixed gateway or pause
+notifications during rollback. Separate unsequenced warnings cannot acquire causal order
+from receipt time or a producer sequence; they remain explicit until independently reviewed.
+The exact new commit SHA and completed CI are reported on the existing draft PR and in the
+final delivery response. No production system, Telegram recipient or firewall was contacted.
+
+---
+
 # Unified live response validation
 
 Date: 2026-11-29 (Asia/Bangkok). Dedicated worktree from PR #23; original dirty checkout preserved.

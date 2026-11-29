@@ -44,19 +44,80 @@ def historical(event, current):
     old, new = position(event), position(current)
     if not old or not new or old[0] != new[0]:
         return False
-    if old[1] is not None and new[1] is not None:
-        return old[1] < new[1]
-    # Failures/reconciliation have no safe legacy ordering. Always surface them.
-    high_water = max(new[2], current.get("_legacy_max_phase", 0))
-    return bool(old[2] and high_water and old[2] < high_water)
+    sequence = current.get("_producer_sequence", new[1])
+    if sequence is not None:
+        # A legacy observation cannot be placed before or after this producer record.
+        return old[1] is not None and old[1] < sequence
+    if current.get("_legacy_warning"):
+        return False
+    return bool(old[2] and old[2] < current.get("_legacy_max_phase", new[2]))
+
+
+def delivery_context(event, current):
+    pos = position(event)
+    sequence = current.get("_producer_sequence", current.get("lifecycle_sequence"))
+    warning = current.get("_legacy_warning")
+    return {
+        "historical": historical(event, current),
+        "ordering_uncertain": bool((pos and pos[1] is None and sequence is not None) or warning),
+        "current_status": current["status"],
+        "producer_sequence": sequence,
+        "legacy_warning_status": warning["status"] if warning else None,
+    }
+
+
+def _warning_key(event):
+    # Conservative selection among unordered warnings, not a claim of causal recency.
+    rank = {"reconciliation_required": 4, "action_unknown": 3, "unblock_failed": 2, "block_failed": 1}
+    return rank.get(event["status"], 0), event["event_id"]
+
+
+def _current(metadata):
+    value = dict(metadata.get("producer") or metadata.get("legacy_warning") or metadata["legacy"])
+    producer = metadata.get("producer")
+    value.update(
+        _producer_sequence=producer["lifecycle_sequence"] if producer else None,
+        _legacy_max_phase=metadata.get("legacy_max_phase", 0),
+        _legacy_warning=metadata.get("legacy_warning"),
+        _ordering_uncertain=bool(metadata.get("legacy_warning")),
+    )
+    return value
+
+
+def restore_current(db):
+    # Older gateway versions may overwrite lifecycle_current during rollback. It is a projection,
+    # never the source of producer authority. No original event or recipient receipt is rewritten.
+    for row in db.execute("SELECT scope,payload FROM lifecycle_ordering").fetchall():
+        db.execute(
+            "INSERT OR REPLACE INTO lifecycle_current VALUES(?,?)",
+            (row[0], json.dumps(_current(json.loads(row[1])))),
+        )
 
 
 def advance(db, event):
     pos = position(event)
     if not pos:
         return
-    prior = db.execute("SELECT payload FROM lifecycle_current WHERE scope=?", (pos[0],)).fetchone()
-    current = json.loads(prior[0]) if prior else {}
-    if not prior or not historical(event, current):
-        value = {**event, "_legacy_max_phase": max(pos[2], current.get("_legacy_max_phase", 0))}
-        db.execute("INSERT OR REPLACE INTO lifecycle_current VALUES(?,?)", (pos[0], json.dumps(value)))
+    prior = db.execute("SELECT payload FROM lifecycle_ordering WHERE scope=?", (pos[0],)).fetchone()
+    metadata = json.loads(prior[0]) if prior else {}
+    if pos[1] is not None:
+        producer = metadata.get("producer")
+        if not producer or pos[1] > producer["lifecycle_sequence"]:
+            metadata["producer"] = event
+        elif pos[1] == producer["lifecycle_sequence"] and _warning_key(event) > _warning_key(producer):
+            # Equal sequence cannot clear a diagnostic. A higher valid sequence is needed.
+            metadata["producer"] = event
+    else:
+        metadata["legacy_max_phase"] = max(pos[2], metadata.get("legacy_max_phase", 0))
+        if pos[2]:
+            previous = metadata.get("legacy")
+            if not previous or (pos[2], event["event_id"]) > (position(previous)[2], previous["event_id"]):
+                metadata["legacy"] = event
+        else:
+            previous = metadata.get("legacy_warning")
+            if not previous or _warning_key(event) > _warning_key(previous):
+                metadata["legacy_warning"] = event
+    db.execute("INSERT OR REPLACE INTO lifecycle_ordering VALUES(?,?)", (pos[0], json.dumps(metadata)))
+    db.execute(
+        "INSERT OR REPLACE INTO lifecycle_current VALUES(?,?)", (pos[0], json.dumps(_current(metadata)))
+    )

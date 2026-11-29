@@ -29,7 +29,21 @@ def response_text(event):
 
     state = state_label(event["status"], "vi" if vi else "en")
     lines = ["AgentSOC — " + state]
-    if event.get("historical"):
+    if event.get("ordering_uncertain"):
+        lines = [
+            label(
+                "ORDERING UNCERTAIN — observation is not authoritative current state",
+                "CHƯA RÕ THỨ TỰ — quan sát không phải trạng thái hiện tại có thẩm quyền",
+            ),
+            label("Latest sequenced state: ", "Trạng thái có số thứ tự mới nhất: ")
+            + state_label(event.get("current_status"), "vi" if vi else "en")
+            if event.get("producer_sequence") is not None
+            else label("Unresolved legacy state: ", "Trạng thái cũ cần đối soát: ")
+            + state_label(event.get("current_status"), "vi" if vi else "en"),
+            label("Observed event (causal order unknown): ", "Sự kiện quan sát (chưa rõ thứ tự nhân quả): ")
+            + state,
+        ]
+    elif event.get("historical"):
         lines = [
             label(
                 "HISTORICAL EVENT — delayed; not current state",
@@ -39,6 +53,14 @@ def response_text(event):
             + state_label(event.get("current_status"), "vi" if vi else "en"),
             label("Earlier event: ", "Sự kiện trước đó: ") + state,
         ]
+    if event.get("legacy_warning_status"):
+        lines.append(
+            label(
+                "Unsequenced warning — operator review required: ",
+                "Cảnh báo không có số thứ tự — cần kiểm tra: ",
+            )
+            + state_label(event["legacy_warning_status"], "vi" if vi else "en")
+        )
     lines += [
         f"Incident: INC-{event['case_id'][:12]}",
         label("Target: ", "Mục tiêu: ") + str(event.get("ip") or label("Unknown", "Chưa rõ")),
@@ -67,7 +89,12 @@ def response_text(event):
             "unblock_retained": label("Present", "Có mặt"),
         }.get(event["status"], label("Unknown", "Chưa rõ"))
         lines += [
-            label("Firewall runtime membership: ", "IP trong bảng runtime: ") + membership,
+            (
+                label("Event runtime membership observation: ", "Quan sát IP runtime của sự kiện: ")
+                if event.get("historical") or event.get("ordering_uncertain")
+                else label("Firewall runtime membership: ", "IP trong bảng runtime: ")
+            )
+            + membership,
             label(
                 "Independent traffic verification: Not recorded", "Xác minh lưu lượng độc lập: Chưa ghi nhận"
             ),

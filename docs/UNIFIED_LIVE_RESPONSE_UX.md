@@ -64,12 +64,35 @@ recipients keep independent retry, unknown and delivered states. A rate-limited 
 can be delivered later as history. Restart marks ambiguous in-flight sends unknown instead
 of blindly resending. Event and recipient receipts are retained.
 
-Legacy events without a sequence use a conservative partial phase order: queued, activation,
-expiry, removal. Legacy failures/reconciliation remain visible; a separate phase high-water
-mark prevents a subsequent delayed queue/expiry from replacing that diagnostic. Exact order
-among unsequenced failures cannot be reconstructed. Do not infer historical chronology from
-arrival time. Already delivered old messages cannot be edited retroactively. A Telegram
-request whose acknowledgement was lost remains an unknown delivery outcome.
+Legacy events without a sequence cannot establish causal order against a sequenced
+producer. The gateway now stores producer authority independently in
+`lifecycle_ordering(scope,payload)`: the highest producer sequence and its event, the
+legacy phase high-water mark, and a conservative unresolved legacy warning. The
+`lifecycle_current` table is a derived projection, never a source of producer authority.
+A legacy success cannot replace a sequenced reconciliation/failure, even at the same
+removal phase. Incoming lower-sequence events cannot regain authority after legacy arrivals.
+
+Mixed-version legacy observations are labelled **ORDERING UNCERTAIN**, with the latest
+sequenced state and the observed event identified separately. Runtime membership in such
+messages is explicitly an observation from that event. An unsequenced failure remains
+visible and persists as an operator-review warning alongside the last sequenced state;
+it does not pretend to be causally newer or older. Among unsequenced warnings, a stable
+conservative diagnostic preference selects a summary, not a latest-event claim. Every
+original event still has its own notification and immutable audit payload. Legacy-only
+successes use their partial phase order; ambiguous legacy success cannot clear a warning.
+A higher valid producer sequence can resolve a previous sequenced reconciliation. It
+cannot prove the relative order of a separate unsequenced warning; that warning remains
+explicitly uncertain and needs independent operator reconciliation.
+
+Startup creates the ordering table additively and replays immutable events into metadata
+using producer sequence/legacy phase and stable diagnostic selection, not receipt dates.
+It then rebuilds current projections from that metadata. This repairs an already-regressed
+pre-fix PR24 projection and survives an old gateway overwriting that projection during
+rollback. Replaying events in a different enumeration order yields the same authority.
+Every lifecycle delivery claim, including retries of already formatted messages, renders
+from the original event plus current metadata. Delivered messages and their receipts are
+not rewritten. Already delivered messages cannot be retracted, and an unacknowledged
+Telegram request still has an unknown delivery outcome.
 
 All live lifecycle workflows must forward the complete envelope unchanged through the
 upgraded gateway. Bypassing it with direct Shuffle `sendMessage` does not provide this
@@ -94,7 +117,7 @@ No existing backend columns change. Old source can read the upgraded database; d
 the extra tables or restore an old database over newer audit/lease state.
 
 Gateway migration adds nullable `deliveries.lifecycle_scope` and
-`lifecycle_current(scope,payload)`. It reconstructs the partial order from persisted events
+`lifecycle_current(scope,payload)` and `lifecycle_ordering(scope,payload)`. It reconstructs producer authority and conservative legacy observations from persisted events
 without changing event digests or prior delivered receipts. Old event envelopes remain
 accepted. Startup must run with the previous gateway stopped: one service owns each ledger.
 The poller offset format is unchanged. Signed bodies now include a mode, so replaying an
@@ -248,3 +271,22 @@ display protection, so pause live notifications until the ordering-capable gatew
 - [ ] Migration/rollback rehearsed without lost conversations, provider settings, ledger, offsets or journal.
 
 Record lab evidence and recipient message IDs before marking these boxes accepted.
+
+## Mixed-version fix deployment and rollback
+
+This follow-up adds only the gateway `lifecycle_ordering` table and derived JSON metadata;
+backend schema v8, broker protocol, TTL and client-key boundaries do not change. Stop the
+single gateway owner, make a consistent SQLite backup, deploy the matching shared helper
+and gateway files, and start it so transactional reconstruction completes before delivery
+claims. Keep original event rows, digests, delivered bodies, message IDs and recipient
+receipts. Test the four-event regression on a disposable ledger before operator rollout.
+No manual rewrite of a current-state row or sequence counter is required.
+
+Prefer retaining the fixed gateway while rolling producers back: unsequenced events remain
+audited and explicitly uncertain. An older gateway ignores the additional table and can
+still display regressed state while it runs; this fix cannot protect notifications sent
+by old code. Pause its live notifications or retain the fixed gateway. Re-upgrading repairs
+current state from independent metadata and stored events without replaying delivered
+receipts. Do not delete the ordering table or event history when rolling back. No application
+can infer the exact causal order of genuinely unsequenced observations without independent
+evidence. These records may require operator review even after a newer sequenced success.
