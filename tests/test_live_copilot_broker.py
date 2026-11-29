@@ -133,7 +133,8 @@ def test_live_admission_gates_and_worker_fail_closed(console, settings, live_set
             if gate == "stale_evidence":
                 with repo.connect() as db:
                     db.execute("UPDATE inbox SET provenance='legacy' WHERE id='n1'")
-            now += 1
+            # The simulated worker clock must follow the real API admission timestamp.
+            now = max(now + 1, time.time())
             assert running.tick_managed()
             result = web.get(url).json()["actions"][0]
             assert result["status"] == ("reconciliation_required" if gate == "ownership" else "block_failed")
@@ -202,14 +203,17 @@ def test_copilot_managed_worker_round_trip_with_real_php_protocol(
         assert intent["mode"] == "pfsense" and intent["firewall_identity"] == "lab-firewall"
         assert not table.exists()
         if channel == "telegram":
+            settings.telegram_live_response_enabled = True
             code = web.post(url + "/telegram-link").json()["code"]
             telegram(web, settings, "/link " + code, "link")
+            telegram(web, settings, "/select " + aid, "select-live", expected_response_mode="pfsense")
             update = telegram(
                 web,
                 settings,
                 "/callback",
                 "approved",
-                callback_data="ac:a:" + aid,
+                expected_response_mode="pfsense",
+                callback_data="ac:a:" + aid + ":" + intent["preview_fingerprint"],
                 callback_query_id="test-callback",
             ).json()
             queued = update["copilot_action"]

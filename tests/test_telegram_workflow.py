@@ -54,7 +54,7 @@ def update(case, *, action="a", sender=123, sequence=1):
             "data": "as:" + action + ":" + case["latest_run_id"],
             "message": {
                 "from": {"id": 999, "is_bot": True},
-                "chat": {"id": 111},
+                "chat": {"id": sender, "type": "private"},
                 "text": "Untrusted message text must not determine operator identity or proposal",
             },
         },
@@ -178,8 +178,8 @@ def test_proactive_two_chat_inline_buttons_and_signed_approval_round_trip(flow):
             assert [b["text"] for b in buttons] == ["Approve", "Ignore"]
             assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
         else:
-            assert "Result: dry_run" in body["text"]
-            assert "Blocked: False" in body["text"] and "Mode: dry-run" in body["text"]
+            assert "Status: dry_run" in body["text"]
+            assert "Blocked: False" not in body["text"] and "Mode: dry-run" in body["text"]
         sent.append(body)
         return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent)}})
 
@@ -216,7 +216,7 @@ def test_proactive_two_chat_inline_buttons_and_signed_approval_round_trip(flow):
     deliver_pending(service.store, settings, transport=httpx.MockTransport(shuffle))
     deliver_pending(service.store, settings, transport=httpx.MockTransport(shuffle))
     assert [s["chat_id"] for s in sent] == ["111", "222", "111", "222"]
-    assert sum("Result: dry_run" in s["text"] for s in sent) == 2
+    assert sum("Status: dry_run" in s["text"] for s in sent) == 2
     assert_single_decision(flow, actor="admin")
     # Telegram reads the same authoritative proposal/result as Web.
     read = {

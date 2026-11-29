@@ -71,6 +71,7 @@ class Settings:
     vt_interval: float = 16
     vt_daily_limit: int = 500
     shuffle_callback_secret: str = ""
+    telegram_live_response_enabled: bool = False
     telegram_users: dict = field(default_factory=dict)
     telegram_notify_chats: tuple = ()
     proposal_ttl: int = 86400
@@ -151,6 +152,7 @@ class Settings:
             vt_interval=float(os.getenv("VT_REQUEST_INTERVAL", "16")),
             vt_daily_limit=int(os.getenv("VT_DAILY_LIMIT", "500")),
             shuffle_callback_secret=os.getenv("SHUFFLE_CALLBACK_SECRET", ""),
+            telegram_live_response_enabled=os.getenv("TELEGRAM_LIVE_RESPONSE_ENABLED", "0") == "1",
             telegram_users=json.loads(os.getenv("TELEGRAM_USERS", "{}")),
             telegram_notify_chats=tuple(
                 x.strip() for x in os.getenv("TELEGRAM_NOTIFY_CHATS", "").split(",") if x.strip()

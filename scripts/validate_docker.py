@@ -220,7 +220,8 @@ def run(image, previous_image, report_path):
                 image,
                 "python",
                 "-c",
-                "import sys; assert sys.version_info[:2]==(3,12); print(sys.version.split()[0])",
+                "import sys; from integrations.shuffle import lifecycle, response_labels; "
+                "assert sys.version_info[:2]==(3,12); print(sys.version.split()[0])",
             )
             report["checks"]["python"] = version
             advance(report, "legacy_port_diagnostics")
@@ -323,7 +324,7 @@ def run(image, previous_image, report_path):
             docker("cp", backend + ":/app/data/migrated-copy.db", migrated_copy)
             assert_relationships(migrated_copy)
             migrated = snapshot(migrated_copy)
-            assert {r[0] for r in migrated["schema_migrations"]} == {1, 2, 3, 4, 5, 6, 7}
+            assert {r[0] for r in migrated["schema_migrations"]} == {1, 2, 3, 4, 5, 6, 7, 8}
             assert migrated["managed_block_leases"] == []
             with closing(sqlite3.connect(migrated_copy)) as db:
                 columns = {row[1] for row in db.execute("PRAGMA table_info(managed_block_leases)")}

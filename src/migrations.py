@@ -222,4 +222,14 @@ def _apply(db, *, host_ips=None):
            ON automatic_responses(case_id) WHERE action_id IS NOT NULL"""
     )
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(7,?)", (time.time(),))
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS response_event_sequences(action_id INTEGER PRIMARY KEY,sequence INTEGER NOT NULL)"
+    )
+    db.execute("""CREATE TABLE IF NOT EXISTS operator_traffic_observations(
+        id TEXT PRIMARY KEY,action_id INTEGER NOT NULL,lease_id TEXT NOT NULL,operator TEXT NOT NULL,
+        recorded_at REAL NOT NULL,payload TEXT NOT NULL)""")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS pfsense_broker_diagnostics(identity TEXT PRIMARY KEY,reason TEXT,observed_at REAL NOT NULL)"
+    )
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(8,?)", (time.time(),))
     db.commit()

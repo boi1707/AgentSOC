@@ -361,3 +361,5 @@ vẫn cần kiểm tra ở môi trường tương ứng. pfSense local là thàn
 thực thi, không phải chức năng chặn đã hoạt động. Giữ Dry-Run đến khi kiểm thử và được cấp phép;
 không bật SSH/pfSense hoặc deploy VPS tự động; không publish datastore.
 License của dependencies được giữ tại `/THIRD_PARTY_NOTICES.txt` trong console build.
+
+See the [unified live response UX runbook](docs/UNIFIED_LIVE_RESPONSE_UX.md) for Telegram opt-in, lifecycle ordering, operator traffic evidence, migration and rollout.

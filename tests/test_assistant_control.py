@@ -42,7 +42,7 @@ def telegram_settings(settings):
 
 
 def command(text, update="100", user="123"):
-    return {"update_id": update, "user_id": user, "chat_id": "-456", "command": text, "language": "vi"}
+    return {"update_id": update, "user_id": user, "chat_id": user, "command": text, "language": "vi"}
 
 
 @pytest.mark.parametrize(

@@ -24,7 +24,8 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from integrations.shuffle.agentsoc_bridge import notification_requests
+from integrations.shuffle.agentsoc_bridge import notification_requests, notification_text
+from integrations.shuffle.lifecycle import advance, delivery_context, position, restore_current
 
 CONFIG_PATH = os.environ.get("NOTIFY_CONFIG", "/etc/agentsoc-telegram/notify.json")
 BRIDGE_PATH = os.environ.get("BRIDGE_CONFIG", "/etc/agentsoc-telegram/bridge.json")
@@ -134,6 +135,7 @@ def init_db(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with database(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
           event_id TEXT PRIMARY KEY,
           digest TEXT NOT NULL,
@@ -152,6 +154,25 @@ def init_db(path):
           message_id TEXT,
           error_code TEXT,
           PRIMARY KEY(event_id,chat_id))""")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS lifecycle_current(scope TEXT PRIMARY KEY,payload TEXT NOT NULL)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS lifecycle_ordering(scope TEXT PRIMARY KEY,payload TEXT NOT NULL)"
+        )
+        columns = {r[1] for r in db.execute("PRAGMA table_info(deliveries)")}
+        if "lifecycle_scope" not in columns:
+            db.execute("ALTER TABLE deliveries ADD COLUMN lifecycle_scope TEXT")
+        # Rebuild independent producer authority from immutable events, including ledgers written by older gateways.
+        for row in db.execute("SELECT event_id,payload FROM events ORDER BY event_id").fetchall():
+            event = json.loads(row["payload"])
+            pos = position(event)
+            if pos:
+                advance(db, event)
+                db.execute(
+                    "UPDATE deliveries SET lifecycle_scope=? WHERE event_id=?", (pos[0], row["event_id"])
+                )
+        restore_current(db)
         db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         # If process crashed after Telegram accepted a send, don't blindly resend.
         db.execute(
@@ -233,6 +254,13 @@ def validate_response(event):
             raise BadEvent("Invalid response source") from None
     if decision == "reject" and target is not None:
         raise BadEvent("Rejected response has a source")
+    if "lifecycle_sequence" in event or "lifecycle_scope" in event:
+        if (
+            type(event.get("lifecycle_sequence")) is not int
+            or event["lifecycle_sequence"] <= 0
+            or event.get("lifecycle_scope") != f"action:{event.get('action_id')}"
+        ):
+            raise BadEvent("Invalid producer lifecycle order")
     if mode == "pfsense":
         verification = event.get("verification_status")
         if (
@@ -328,6 +356,7 @@ def ingest(path, cfg, payload):
             "INSERT INTO events(event_id,digest,kind,payload,received,review_state) VALUES(?,?,?,?,?,?)",
             (event["event_id"], digest, kind, canonical, now, "pending" if kind == "review" else "none"),
         )
+        advance(db, event)
         for item in items:
             db.execute(
                 """INSERT INTO deliveries(event_id,chat_id,body,status,created,available)
@@ -340,6 +369,11 @@ def ingest(path, cfg, payload):
                     now,
                     now,
                 ),
+            )
+        pos = position(event)
+        if pos:
+            db.execute(
+                "UPDATE deliveries SET lifecycle_scope=? WHERE event_id=?", (pos[0], event["event_id"])
             )
     return {"success": True, "accepted": True, "kind": kind, "queued": len(items)}
 
@@ -406,9 +440,12 @@ def claim_delivery(path):
     with database(path) as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            """SELECT event_id,chat_id,body FROM deliveries
-                            WHERE status='pending' AND available<=?
-                            ORDER BY created, event_id, chat_id LIMIT 1""",
+            """SELECT d.event_id,d.chat_id,d.body FROM deliveries d
+                            WHERE d.status='pending' AND d.available<=?
+                              AND NOT EXISTS(SELECT 1 FROM deliveries busy
+                                WHERE busy.status='sending' AND busy.chat_id=d.chat_id
+                                AND busy.lifecycle_scope=d.lifecycle_scope)
+                            ORDER BY d.created, d.event_id, d.chat_id LIMIT 1""",
             (time.time(),),
         ).fetchone()
         if row is None:
@@ -417,7 +454,25 @@ def claim_delivery(path):
             "UPDATE deliveries SET status='sending',attempts=attempts+1 WHERE event_id=? AND chat_id=? AND status='pending'",
             (row["event_id"], row["chat_id"]),
         )
-        return dict(row)
+        item = dict(row)
+        stored = db.execute("SELECT payload FROM events WHERE event_id=?", (row["event_id"],)).fetchone()
+        if stored:
+            event = json.loads(stored[0])
+            pos = position(event)
+            current = (
+                db.execute("SELECT payload FROM lifecycle_current WHERE scope=?", (pos[0],)).fetchone()
+                if pos
+                else None
+            )
+            if current:
+                body = json.loads(item["body"])
+                body["text"] = notification_text({**event, **delivery_context(event, json.loads(current[0]))})
+                item["body"] = json.dumps(body, ensure_ascii=False)
+                db.execute(
+                    "UPDATE deliveries SET body=? WHERE event_id=? AND chat_id=?",
+                    (item["body"], row["event_id"], row["chat_id"]),
+                )
+        return item
 
 
 class NoRedirect(HTTPRedirectHandler):

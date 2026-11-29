@@ -1604,3 +1604,12 @@ footer {
 }
 .assistant-interpretation { white-space: pre-wrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.response-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin: 12px 0; }
+.response-times dt { font-size: 11px; color: #9db0c5; }
+.response-times dd { margin: 3px 0; font-size: 12px; }
+.response-lifecycle > strong { display: block; padding: 8px; border-left: 3px solid #d4ac68; background: #d4ac6810; }
+.response-lifecycle details label { display: grid; gap: 5px; margin-block: 8px; }
+.assistant-action { margin-block: 10px; background: #0c162280; }
+.assistant-action > .mono { font-size: 11px; }
+.assistant-messages article.assistant-action { padding: 12px; }

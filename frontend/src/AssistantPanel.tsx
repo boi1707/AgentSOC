@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { api } from "./api";
+import { ResponseLifecycle, type Lease } from "./ResponseLifecycle";
 import { t, useLanguage } from "./i18n";
 
 type Fact = {
@@ -70,6 +71,15 @@ type ResponseIntent = {
   status: string;
   mode: string;
   firewall_identity?: string | null;
+  created: number;
+  approved_at?: number;
+  lease?: Lease;
+  traffic_observations?: {
+    id: string;
+    operator: string;
+    recorded_at: number;
+    payload: unknown;
+  }[];
   expires: number;
   ttl: number;
   justification: string;
@@ -639,6 +649,8 @@ export function AssistantPanel({
                           </p>
                           {canDecide &&
                             intent.status === "prepared" &&
+                            intent.expires > Date.now() / 1000 &&
+                            (!incidentId || incidentId === intent.case_id) &&
                             !current?.thread.archived && (
                               <button
                                 disabled={actionBusy}
@@ -804,17 +816,23 @@ export function AssistantPanel({
                 </p>
                 <p>
                   {label("Source", "Nguồn")} {item.target} ·{" "}
-                  {item.original_judge_verdict} · {item.approval_policy}
+                  {t(item.original_judge_verdict)} ·{" "}
+                  {item.approval_policy === "manual_analyst"
+                    ? label("Manual analyst", "Chuyên viên xác nhận")
+                    : label("Standard approval", "Duyệt tiêu chuẩn")}
                 </p>
                 <p>
                   {t("Evidence citations")} {item.evidence_ids.join(", ")}
                 </p>
                 <p>{item.evidence_gaps.join(" · ")}</p>
                 {item.justification && <p>{item.justification}</p>}
-                <p>
-                  {item.mode} · {t(item.status)} · {item.ttl / 3600}h ·{" "}
-                  {new Date(item.expires * 1000).toLocaleString(language)}
-                </p>
+                <ResponseLifecycle
+                  item={item}
+                  language={language}
+                  thread={selected}
+                  canRecord={canDecide && !current.thread.archived}
+                  refresh={() => reload(selected)}
+                />
                 {item.firewall_identity && (
                   <p>
                     {label("Firewall", "Tường lửa")}{" "}
@@ -827,6 +845,8 @@ export function AssistantPanel({
                 )}
                 {canDecide &&
                   item.status === "prepared" &&
+                  item.expires > Date.now() / 1000 &&
+                  (!incidentId || incidentId === item.case_id) &&
                   !current.thread.archived && (
                     <>
                       <button

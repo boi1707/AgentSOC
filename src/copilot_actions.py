@@ -1,5 +1,6 @@
-"""Explicit human confirmation for transactional, dry-run-only Copilot intents."""
+"""Explicit human confirmation through the existing managed response worker."""
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -15,8 +16,32 @@ from .pfsense_broker import LIVE_MODE
 from .response_adapters import BlockPlan, DryRunAdapter, PfSenseAdapter
 
 
-def preview(row):
+def fingerprint(row):
+    fields = (
+        "id",
+        "thread_id",
+        "case_id",
+        "run_id",
+        "target",
+        "evidence",
+        "judge",
+        "policy",
+        "justification",
+        "created",
+        "expires",
+        "ttl",
+        "mode",
+        "firewall_identity",
+        "firewall_ruleset",
+    )
+    return hashlib.sha256(json.dumps({key: row[key] for key in fields}, sort_keys=True).encode()).hexdigest()[
+        :16
+    ]
+
+
+def preview(row, db=None):
     value = dict(row)
+    value["preview_fingerprint"] = fingerprint(row)
     value["evidence_ids"] = json.loads(value.pop("evidence"))
     value["original_judge_verdict"] = value.pop("judge")
     value["approval_policy"] = value.pop("policy")
@@ -39,6 +64,42 @@ def preview(row):
         if value["approval_policy"] == "manual_analyst"
         else [],
     )
+    if db is not None and value.get("action_id"):
+        lease = db.execute(
+            "SELECT * FROM managed_block_leases WHERE action_id=?", (value["action_id"],)
+        ).fetchone()
+        action = db.execute("SELECT ts FROM actions WHERE id=?", (value["action_id"],)).fetchone()
+        value["approved_at"] = action[0] if action else None
+        if lease:
+            value["lease"] = {
+                key: lease[key]
+                for key in (
+                    "id",
+                    "created_at",
+                    "activated_at",
+                    "expires_at",
+                    "desired_state",
+                    "observed_state",
+                    "last_verified_at",
+                    "last_error",
+                )
+            }
+            value["lease"]["admitted_at"] = None  # The protocol does not supply actual admission time.
+            value["lease"]["runtime_verified_at"] = lease["activated_at"]
+            value["lease"]["removal_verified_at"] = (
+                lease["last_verified_at"] if value["status"] == "runtime_unblock_verified" else None
+            )
+            value["traffic_observations"] = [
+                {
+                    **dict(item),
+                    "payload": json.loads(item["payload"]),
+                    "verification_source": "operator_reported",
+                }
+                for item in db.execute(
+                    "SELECT * FROM operator_traffic_observations WHERE action_id=? ORDER BY recorded_at,id",
+                    (value["action_id"],),
+                )
+            ]
     return value
 
 
@@ -53,7 +114,7 @@ def confirmation_preview(store, owner, tid, iid, *, db=None):
         with store.connect() as connection:
             return confirmation_preview(store, owner, tid, iid, db=connection)
     authorized(db, owner)
-    owned(db, owner, tid, active=True)
+    thread = owned(db, owner, tid, active=True)
     row = db.execute(
         """SELECT a.*,c.latest_run_id,c.status AS case_status,c.workflow_status
            FROM assistant_action_intents a JOIN cases c ON c.id=a.case_id
@@ -62,6 +123,7 @@ def confirmation_preview(store, owner, tid, iid, *, db=None):
     ).fetchone()
     if (
         not row
+        or (thread["incident_id"] and thread["incident_id"] != row["case_id"])
         or row["status"] != "prepared"
         or row["expires"] <= time.time()
         or row["run_id"] != row["latest_run_id"]
@@ -234,6 +296,7 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
             raise HTTPException(422, "Invalid live containment duration")
         validate = live_policy_evidence if mode == LIVE_MODE else policy_evidence
         ip, evidence = validate(db, case, run, settings, policy)
+        db.execute("UPDATE assistant_threads SET incident_id=? WHERE id=?", (cid, tid))
         existing = db.execute(
             "SELECT * FROM assistant_action_intents WHERE thread_id=? AND run_id=?", (tid, run["id"])
         ).fetchone()
@@ -274,32 +337,40 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
             ),
         )
         store.audit(owner, "copilot.prepared", iid, policy, db=db)
-        return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone())
+        return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone(), db)
 
 
-def confirm(store, settings, owner, tid, iid, decision):
+def confirm(store, settings, owner, tid, iid, decision, *, expected_mode=None, expected_fingerprint=None):
     if decision not in {"approve", "reject"}:
         raise HTTPException(422, "Explicit approval or rejection required")
     try:
-        return _confirm(store, settings, owner, tid, iid, decision)
+        return _confirm(store, settings, owner, tid, iid, decision, expected_mode, expected_fingerprint)
     except HTTPException as exc:
         store.audit(owner, "copilot.confirmation_denied", iid, str(exc.status_code))
         raise
 
 
-def _confirm(store, settings, owner, tid, iid, decision):
+def _confirm(store, settings, owner, tid, iid, decision, expected_mode=None, expected_fingerprint=None):
     now = time.time()
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         authorized(db, owner)
-        owned(db, owner, tid, active=True)
+        thread = owned(db, owner, tid, active=True)
         row = db.execute(
             "SELECT * FROM assistant_action_intents WHERE id=? AND thread_id=?", (iid, tid)
         ).fetchone()
         if not row:
             raise HTTPException(404, "Response intent not found")
+        if expected_mode is not None and (
+            row["mode"] != expected_mode or settings.response_mode != expected_mode
+        ):
+            raise HTTPException(409, "Response execution mode changed")
+        if expected_fingerprint is not None and fingerprint(row) != expected_fingerprint:
+            raise HTTPException(409, "Response preview changed; prepare and review again")
+        if thread["incident_id"] and thread["incident_id"] != row["case_id"]:
+            raise HTTPException(409, "Conversation investigation changed")
         if row["status"] != "prepared":
-            return preview(row)
+            return preview(row, db)
         if row["expires"] <= now:
             raise HTTPException(409, "Response intent has expired")
         if row["mode"] != settings.response_mode or (
@@ -367,4 +438,4 @@ def _confirm(store, settings, owner, tid, iid, decision):
         db.execute("UPDATE thehive_sync SET available=0 WHERE case_id=?", (case["id"],))
         store.audit(owner, "response." + decision, case["id"], result, db=db)
         store.audit(owner, "copilot.confirmed", iid, row["policy"], db=db)
-        return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone())
+        return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone(), db)

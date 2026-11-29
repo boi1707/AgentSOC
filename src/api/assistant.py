@@ -10,7 +10,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from src import auth, copilot, copilot_actions
+from src import auth, copilot, copilot_actions, telegram_response
 from src.api.v1 import safe, store
 from src.approvals import decide, proposal
 from src.assistant import Question, answer
@@ -47,6 +47,7 @@ class TelegramCommand(BaseModel):
     language: str = Field(default="en", pattern="^(en|vi)$")
     callback_data: str | None = Field(default=None, max_length=64)
     callback_query_id: str | None = Field(default=None, max_length=128)
+    expected_response_mode: str | None = Field(default=None, pattern="^(dry-run|pfsense)$")
     dry_run_required: bool = Field(default=False, strict=True)
 
 
@@ -100,6 +101,9 @@ async def telegram(request: Request):
         ):
             raise HTTPException(409, "Telegram poller response controls require dry-run")
         result = await asyncio.to_thread(dispatch, repo, settings, payload, dict(user))
+        action = result.get("copilot_action")
+        if action and action.get("status") == "prepared":
+            telegram_response.grant(repo, settings, payload, username, action)
     except HTTPException as exc:
         result = {"error": {"code": exc.status_code, "message": exc.detail}}
     result = safe(
@@ -108,6 +112,7 @@ async def telegram(request: Request):
             "update_id": payload.update_id,
             "chat_id": payload.chat_id,
             "callback_query_id": payload.callback_query_id,
+            "language": payload.language,
             **result,
         },
     )
@@ -128,7 +133,7 @@ async def telegram(request: Request):
 def dispatch(repo, settings, payload, user):
     owner = user["username"]
     if payload.callback_data is not None:
-        match = re.fullmatch(r"(as|ac):([ai]):([a-f0-9]{32})", payload.callback_data)
+        match = re.fullmatch(r"(as|ac):([ai]):([a-f0-9]{32})(?::([a-f0-9]{16}))?", payload.callback_data)
         if payload.command != "/callback" or not payload.callback_query_id or not match:
             raise HTTPException(422, "Invalid proposal button")
         if auth.ROLES.get(user["role"], -1) < auth.ROLES["approver"]:
@@ -136,10 +141,21 @@ def dispatch(repo, settings, payload, user):
         if match[1] == "ac":
             tid = copilot.telegram_thread(repo, owner, payload)
             return {
-                "copilot_action": copilot_actions.confirm(
-                    repo, settings, owner, tid, match[3], "approve" if match[2] == "a" else "reject"
+                "copilot_action": telegram_response.confirm(
+                    repo,
+                    settings,
+                    payload,
+                    owner,
+                    tid,
+                    match[3],
+                    "approve" if match[2] == "a" else "reject",
+                    match[4],
                 )
             }
+        if settings.response_mode != "dry-run" or settings.pfsense_live_enabled:
+            raise HTTPException(409, "Legacy proposal controls require dry-run")
+        if payload.chat_id != payload.user_id:
+            raise HTTPException(403, "Response controls require a private chat")
         run = repo.get_run(match[3])
         if not run:
             raise HTTPException(404, "Proposal not found")
@@ -165,6 +181,10 @@ def dispatch(repo, settings, payload, user):
     elif command not in {"/status", "/approve", "/reject", "/ignore"}:
         raise HTTPException(403, "Use a private bot chat for conversation history or actions")
     if command in {"/approve", "/ignore", "/reject"}:
+        if settings.response_mode != "dry-run" or settings.pfsense_live_enabled:
+            raise HTTPException(409, "Legacy proposal controls require dry-run")
+        if payload.chat_id != payload.user_id:
+            raise HTTPException(403, "Response controls require a private chat")
         if auth.ROLES.get(user["role"], -1) < auth.ROLES["approver"]:
             raise HTTPException(403, "Insufficient permissions")
         if len(parts) != 3:
@@ -214,20 +234,21 @@ def conversation_command(repo, settings, payload, owner, command, parts):
         tid = copilot.telegram_thread(repo, owner, payload, create_new=True)
         return {"copilot_text": "New conversation " + tid}
     if command in {"/prepare", "/proposals", "/confirm", "/select"}:
+        telegram_response.mode(settings, payload)
         tid = copilot.telegram_thread(repo, owner, payload)
         if command == "/select":
             if len(parts) != 2 or not re.fullmatch(r"[a-f0-9]{32}", parts[1]):
                 raise HTTPException(422, "Use /select <intent ID>")
             copilot.telegram_intent(repo, owner, payload, tid, parts[1])
-            return {
-                "copilot_text": "Selected intent "
-                + parts[1]
-                + ". Say Approve or Reject to see its confirmation."
-            }
+            return {"copilot_action": copilot_actions.confirmation_preview(repo, owner, tid, parts[1])}
         if command == "/confirm":
             if len(parts) != 3:
                 raise HTTPException(422, "Use /confirm <intent> approve|reject")
-            return {"copilot_action": copilot_actions.confirm(repo, settings, owner, tid, parts[1], parts[2])}
+            return {
+                "copilot_action": telegram_response.confirm(
+                    repo, settings, payload, owner, tid, parts[1], parts[2]
+                )
+            }
         if command == "/proposals":
             actions = copilot.history(repo, owner, tid, limit=1)["actions"]
             return {
@@ -263,6 +284,9 @@ def conversation_command(repo, settings, payload, owner, command, parts):
     )
     if not message.strip() or (command == "/ask" and len(parts) < 2):
         raise HTTPException(422, "Question required")
+    route, _ = copilot.route_message(copilot.folded(message).strip())
+    if route == "response":
+        telegram_response.mode(settings, payload)
     tid = copilot.telegram_thread(repo, owner, payload)
     question = Question(
         message=message,
