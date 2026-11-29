@@ -13,6 +13,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+CALLBACK_PATTERN = re.compile(r"(?:as|ac):[ai]:[a-f0-9]{32}")
+
 
 def verify_telegram_ingress(headers, webhook_secret):
     actual = next(
@@ -31,7 +33,7 @@ def trusted_callback_request(headers, update, webhook_secret, signing_secret, **
     return callback_request(update, signing_secret, **kwargs)
 
 
-def callback_request(update, secret, *, language="en", now=None):
+def callback_request(update, secret, *, language="en", now=None, dry_run_required=False):
     """Call only after ingress verification. Never accept identity from query parameters."""
     button = update.get("callback_query")
     message = button.get("message", {}) if button else update.get("message", {})
@@ -39,7 +41,7 @@ def callback_request(update, secret, *, language="en", now=None):
     if sender.get("is_bot"):
         raise ValueError("Only human commands are supported")
     if button:
-        if not re.fullmatch(r"(?:as|ac):[ai]:[a-f0-9]{32}", str(button.get("data", ""))):
+        if not CALLBACK_PATTERN.fullmatch(str(button.get("data", ""))):
             raise ValueError("Invalid proposal button")
         command = "/callback"
     elif isinstance(message.get("text"), str):
@@ -55,6 +57,8 @@ def callback_request(update, secret, *, language="en", now=None):
     }
     if button:
         payload.update(callback_data=button["data"], callback_query_id=str(button["id"]))
+    if dry_run_required:
+        payload["dry_run_required"] = True
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(time.time() if now is None else now))
     signature = hmac.new(secret.encode(), timestamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
