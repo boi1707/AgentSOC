@@ -72,16 +72,24 @@ def notification_text(event):
     """Plain Telegram text; do not enable Markdown/HTML parsing of incident content."""
     if event["event"].startswith("response."):
         return (
-            f"AgentSOC {event['case_id']}\nDecision: {event['decision']}\n"
-            f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
+            f"AgentSOC {event['case_id']}\n"
+            + (
+                f"Automatic response: {event['event']} · {event['policy_id']}\n"
+                f"Verification: {event['verification_status']}\n"
+                if event.get("authorization") == "policy"
+                else f"Decision: {event['decision']}\n"
+            )
+            + f"Result: {event['status']}\nMode: {event['mode']}\nBlocked: {event['blocked']}\n"
             f"Event: {event['event_id']}"
             + ("\nTraffic enforcement: not independently verified." if event["mode"] == "pfsense" else "")
         )
     p = event["proposal"]
+    auto = p.get("automation")
     text = (
         f"AgentSOC {event['case_id']}\nVerdict: {event.get('verdict')}\n"
         f"Severity: {event.get('severity', 'unknown')}\nExplanation (AI): {str(event.get('explanation', 'Unavailable'))[:1800]}\n"
-        f"Proposal: {p['id']}\nEligible: {p['eligible']}\nSource: {p['source_ip']}\n"
+        + (f"Automatic response eligibility: {auto['reason'].replace('_', ' ')}\n" if auto else "")
+        + f"Proposal: {p['id']}\nEligible: {p['eligible']}\nSource: {p['source_ip']}\n"
         f"Mode: {p['mode']}\nExpires (Unix): {p['expires']}\nEvidence: {', '.join(p['evidence_ids'])}\n"
         + json.dumps(event.get("evidence_summary", []), ensure_ascii=False)[:800]
     )
@@ -251,6 +259,16 @@ def query_text(result):
         lines.append(
             f"{fact['incident_id']}: {fact['status']} / {fact['priority']}\nProposal {p['id']}; eligible={p['eligible']}; source={p['source_ip']}"
         )
+        if automatic := p.get("automation"):
+            status = automatic.get("status") or "manual review"
+            lines.append(
+                f"Automatic response: {status} · {automatic['reason'].replace('_', ' ')}"
+                + (
+                    " · traffic enforcement not independently verified"
+                    if automatic.get("mode") == "pfsense"
+                    else ""
+                )
+            )
     for citation in result.get("citations", [])[:5]:
         lines.append(f"Evidence [{citation['source']}:{citation['id']}]")
     for item in result.get("related", [])[:5]:

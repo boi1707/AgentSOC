@@ -16,6 +16,7 @@ V2_TABLES = {"callback_receipts", "notification_outbox"}
 V3_TABLES = {"managed_block_leases"}
 V4_TABLES = {"vt_hash_jobs", "vt_hash_cache"}
 V6_TABLES = {"pfsense_broker_readiness"}
+V7_TABLES = {"automatic_responses"}
 V5_TABLES = {
     "assistant_threads",
     "assistant_messages",

@@ -53,6 +53,44 @@ test("empty state, Wazuh pipeline, ledger, analyst note and dry-run review", asy
   await expect(
     page.getByRole("heading", { name: "Case integrations", exact: true }),
   ).toBeVisible();
+  const incidentApi = "**/api/v1/incidents/" + page.url().split("/").at(-1);
+  await page.route(incidentApi, async (route) => {
+    const response = await route.fetch();
+    const caseDetail = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...caseDetail,
+        status: "runtime_block_verified",
+        proposal: {
+          ...caseDetail.proposal,
+          automation: {
+            handled: true,
+            eligible: true,
+            status: "runtime_block_verified",
+            reason: "matched_policy",
+            verification_status: "runtime_verified",
+            mode: "pfsense",
+          },
+        },
+      },
+    });
+  });
+  await page.reload();
+  await expect(
+    page.getByText(/Automatic response · The configured/),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/Traffic enforcement not independently verified/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve response" }),
+  ).toHaveCount(0);
+  await page.unroute(incidentApi);
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Approve response" }),
+  ).toBeVisible();
   await page.screenshot({ path: "test-results/incident.png", fullPage: true });
   await page
     .getByLabel("Add operational context")
