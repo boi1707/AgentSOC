@@ -85,7 +85,7 @@ def test_dedupe_cap_preserves_high_evidence():
         group.add(snort(str(n)), 0)
     for n in range(60):
         alert = snort("x" + str(n))
-        alert["rule"]["id"] = str(n)
+        alert["rule"].update(id=str(n), groups=["snort"])
         group.add(alert, 0)
     group.add(windows(), 0)
     incident = group.ready(31)[0]

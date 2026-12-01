@@ -1,0 +1,64 @@
+{
+  "icmp": {
+    "id": "1796128493.3700118",
+    "decoder": {"name": "json"},
+    "rule": {
+      "id": "100101",
+      "level": 7,
+      "groups": ["agentsoc", "snort3", "ids", "agentsoc_lab"]
+    },
+    "data": {
+      "src_addr": "10.100.27.10",
+      "dst_addr": "172.22.50.10",
+      "proto": "ICMP",
+      "sid": "1000003"
+    }
+  },
+  "rdp": {
+    "id": "1796128493.3700818",
+    "decoder": {"name": "json"},
+    "rule": {
+      "id": "100102",
+      "level": 7,
+      "groups": ["agentsoc", "snort3", "ids", "agentsoc_lab", "rdp", "network_evidence"]
+    },
+    "data": {
+      "src_addr": "10.100.27.10",
+      "dst_addr": "172.22.50.10",
+      "proto": "TCP",
+      "sid": "1000004"
+    }
+  },
+  "udp": {
+    "id": "1796128875.3711564",
+    "decoder": {"name": "json"},
+    "rule": {
+      "id": "100116",
+      "groups": ["agentsoc", "snort3", "ids", "network", "reconnaissance", "port_scan"]
+    },
+    "data": {
+      "src_addr": "172.22.50.10",
+      "dst_addr": "160.250.132.244",
+      "proto": "UDP",
+      "sid": "23"
+    }
+  },
+  "pfsense": {
+    "id": "1796128997.3728552",
+    "decoder": {"name": "pf"},
+    "rule": {
+      "id": "87702",
+      "level": 10,
+      "groups": ["pfsense", "multiple_blocks"]
+    },
+    "data": {
+      "srcip": "10.100.27.10",
+      "dstip": "172.22.50.10",
+      "protocol": "tcp",
+      "action": "block",
+      "srcport": "51428",
+      "dstport": "22",
+      "id": "1000000103"
+    }
+  }
+}

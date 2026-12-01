@@ -95,6 +95,19 @@ def test_vt_rechecks_exclusion_even_for_injected_private_job(settings):
     assert incident_integrations(store, cid)["virustotal"][0]["status"] == "skipped"
 
 
+@pytest.mark.parametrize("destination", ["224.0.0.251", "239.255.255.250", "ff02::fb", "::ffff:e000:fb"])
+def test_vt_excludes_multicast_at_queue_and_request_time(settings, destination):
+    store, cid = completed(settings, [destination])
+    with store.connect() as db:
+        assert not db.execute("SELECT 1 FROM vt_jobs WHERE case_id=?", (cid,)).fetchone()
+        db.execute("INSERT INTO vt_jobs(case_id,ip) VALUES(?,?)", (cid, destination))
+    settings.vt_key = "fixture-key"
+    enrich_pending(
+        store, settings, transport=httpx.MockTransport(lambda req: pytest.fail("multicast IP egress"))
+    )
+    assert incident_integrations(store, cid)["virustotal"][0]["status"] == "skipped"
+
+
 def test_vt_budget_and_429_are_persistent(settings):
     store, cid = completed(settings, ["1.1.1.1", "8.8.8.8"])
     settings.vt_key = "key"

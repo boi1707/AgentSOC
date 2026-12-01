@@ -1,8 +1,19 @@
+import ipaddress
 import json
 import time
 from hashlib import sha256
 
 from .adapters.wazuh import normalize
+
+
+def has_multicast_destination(evidence):
+    destination = evidence.get("dst_ip")
+    if not isinstance(destination, str):
+        return False
+    try:
+        return ipaddress.ip_address(destination).is_multicast
+    except ValueError:
+        return False
 
 
 def norm(alert, host_ips=None):

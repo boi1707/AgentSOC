@@ -1,7 +1,12 @@
 import ipaddress
+import re
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+PFSENSE_GROUPS = {"87701": "firewall_block", "87702": "multiple_blocks"}
+SNORT3_GROUPS = {"agentsoc", "snort3", "ids"}
+SNORT3_RULE_IDS = {"100101", "100102", "100116"}
 
 # Explicit Windows/Sysmon schema. Raw rendering/message fields are deliberately absent.
 EVENT_FIELDS = {
@@ -108,21 +113,145 @@ class WazuhAlert(BaseModel):
         return value
 
 
+def _network_address(value, *, allow_multicast=False):
+    if not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    if not (address.is_unspecified or address.is_loopback or (address.is_multicast and not allow_multicast)):
+        return address
+    return None
+
+
+def _network_endpoints(data, fields, aliases, *, allow_multicast_destination=False):
+    endpoints = []
+    for field, alias, allow_multicast in zip(
+        fields, aliases, (False, allow_multicast_destination), strict=True
+    ):
+        address = _network_address(data.get(field), allow_multicast=allow_multicast)
+        if address is None or (
+            alias in data and _network_address(data[alias], allow_multicast=allow_multicast) != address
+        ):
+            return None
+        endpoints.append(address)
+    src, dst = endpoints
+    return (src, dst) if src.version == dst.version else None
+
+
+def _snort3_evidence(data, decoder, rule_id, groups):
+    if (
+        decoder != "json"
+        or not SNORT3_GROUPS <= groups
+        or "win" in data
+        or not re.fullmatch(r"[0-9]{6}", rule_id)
+        or not 100000 <= int(rule_id) <= 120000
+    ):
+        return False
+    sid = data.get("sid")
+    if isinstance(sid, str) and re.fullmatch(r"[0-9]{1,10}", sid):
+        sid = int(sid)
+    if type(sid) is not int or not 1 <= sid <= 0xFFFFFFFF:
+        return False
+    if "rule" in data:
+        signature = data["rule"]
+        match = (
+            re.fullmatch(r"[0-9]{1,10}:([0-9]{1,10}):[0-9]{1,10}", signature)
+            if isinstance(signature, str)
+            else None
+        )
+        if not match or int(match[1]) != sid:
+            return False
+    return (
+        _network_endpoints(
+            data, ("src_addr", "dst_addr"), ("srcip", "dstip"), allow_multicast_destination=True
+        )
+        is not None
+    )
+
+
+def _pfsense_evidence(data, decoder, rule_id, groups):
+    if (
+        decoder != "pf"
+        or rule_id not in PFSENSE_GROUPS
+        or "pfsense" not in groups
+        or groups.intersection(PFSENSE_GROUPS.values()) != {PFSENSE_GROUPS[rule_id]}
+        or groups & {"snort", "snort3"}
+        or "win" in data
+    ):
+        return {}
+    endpoints = _network_endpoints(data, ("srcip", "dstip"), ("src_addr", "dst_addr"))
+    if endpoints is None:
+        return {}
+    src, dst = endpoints
+    action = data.get("action")
+    if isinstance(action, str):
+        action = action.lower()
+    if action not in (None, "", "block"):
+        return {}
+    row = {"decoder": "pf", "src_ip": str(src), "dst_ip": str(dst)}
+    if rule_id == "87702":
+        row["observation_type"] = "correlation"
+    if action:
+        row["action"] = action
+    protocol = data.get("protocol")
+    if isinstance(protocol, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,15}", protocol):
+        row["proto"] = protocol.upper()
+    for raw, field in (("srcport", "src_port"), ("dstport", "dst_port")):
+        port = data.get(raw)
+        if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port):
+            port = int(port)
+        if type(port) is int and 1 <= port <= 65535:
+            row[field] = port
+    tracker = data.get("id")
+    if type(tracker) in (str, int) and re.fullmatch(r"[0-9]{1,10}", str(tracker)):
+        row["firewall_rule_id"] = str(tracker)
+    return row
+
+
 def normalize(alert, host_ips=None):
     host_ips = {"10.8.0.3": "192.168.10.20"} if host_ips is None else host_ips
     alert = WazuhAlert.model_validate(alert).model_dump()
     data, rule, agent = alert["data"], alert["rule"], alert["agent"]
     win = data.get("win") if isinstance(data.get("win"), dict) else {}
     event = win.get("eventdata") if isinstance(win.get("eventdata"), dict) else {}
-    network = (
-        "src_addr" in data or any(g in {"snort", "network", "firewall"} for g in rule.get("groups", []))
-    ) and not win
-    kind = "net" if network else "host" if win else "generic"
-    src = data.get("src_addr", data.get("srcip")) if network else event.get("sourceIp", data.get("srcip"))
-    dst = (
-        data.get("dst_addr", data.get("dstip")) if network else event.get("destinationIp", data.get("dstip"))
+    decoder = alert.get("decoder")
+    decoder = decoder.get("name") if isinstance(decoder, dict) else None
+    rule_id, groups = str(rule.get("id", "")), set(rule.get("groups", []))
+    pfsense = decoder == "pf" or "pfsense" in groups or rule_id in PFSENSE_GROUPS
+    pf_evidence = _pfsense_evidence(data, decoder, rule_id, groups) if pfsense else {}
+    # Reserve the observed JSON rules for the Snort 3 validator even if their
+    # groups are incomplete. Explicit legacy Snort metadata still has its own path.
+    legacy_snort = "snort" in groups and decoder in (None, "snort")
+    snort3 = "snort3" in groups or (rule_id in SNORT3_RULE_IDS and not legacy_snort)
+    snort_evidence = "src_addr" in data and (decoder == "snort" or rule_id == "100010")
+    structured_network = (
+        not win
+        and not pfsense
+        and (
+            _snort3_evidence(data, decoder, rule_id, groups)
+            if snort3
+            else snort_evidence or bool(groups & {"snort", "network", "firewall"})
+        )
     )
-    host = None if network else (host_ips or {}).get(agent.get("ip"), agent.get("ip"))
+    network = bool(pf_evidence) or structured_network
+    kind = "net" if network else "host" if win else "generic"
+    if structured_network:
+        src, dst = data.get("src_addr", data.get("srcip")), data.get("dst_addr", data.get("dstip"))
+    elif (pfsense or snort3) and not win:
+        src, dst = pf_evidence.get("src_ip"), pf_evidence.get("dst_ip")
+    else:
+        src, dst = event.get("sourceIp", data.get("srcip")), event.get("destinationIp", data.get("dstip"))
+    manager = alert.get("manager")
+    manager_identity = agent.get("id") == "000" or (
+        not agent.get("id")
+        and isinstance(manager, dict)
+        and bool(agent.get("name"))
+        and agent["name"] == manager.get("name")
+    )
+    sensor = network or ((pfsense or snort3) and not win) or manager_identity
+    host = None if sensor else host_ips.get(agent.get("ip"), agent.get("ip"))
     ips = []
     for value in (src, dst, host):
         try:
@@ -142,7 +271,7 @@ def normalize(alert, host_ips=None):
         )
     ]
     # Network sensors' management identities must never join unrelated flows.
-    if not network and hostname and str(hostname).strip().lower() not in {"unknown", "n/a", "-", "none"}:
+    if not sensor and hostname and str(hostname).strip().lower() not in {"unknown", "n/a", "-", "none"}:
         entities.append("host:" + str(hostname).lower())
     level = int(rule.get("level", 0))
     timestamp, quality = None, "not_provided"
@@ -172,7 +301,7 @@ def normalize(alert, host_ips=None):
     row = {
         "id": alert["id"],
         "level": level,
-        "rule": str(rule.get("id", "")),
+        "rule": rule_id,
         "kind": kind,
         "description": str(rule.get("description", "")),
         "timestamp": alert.get("timestamp"),
@@ -186,8 +315,9 @@ def normalize(alert, host_ips=None):
     row.update({k: event[k] for k in EVENT_FIELDS if event.get(k) is not None})
     system = win.get("system", {})
     row.update({k: system[k] for k in SYSTEM_FIELDS if system.get(k) is not None})
-    if network:
+    if structured_network:
         row.update(msg=data.get("msg", ""), dst_port=data.get("dst_port"), proto=data.get("proto"))
+    row.update(pf_evidence)
     if kind == "generic":
         row["user"] = data.get("dstuser", data.get("srcuser"))
         if isinstance(alert.get("syscheck"), dict):
