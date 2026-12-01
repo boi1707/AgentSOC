@@ -102,7 +102,7 @@ duplicate.
    delivery again.
 
 The isolated regression command is
-`python -m pytest -q tests/test_pfsense_evidence.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
+`python -m pytest -q tests/test_pfsense_evidence.py tests/test_core.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
 
 ## Production deployment and rollback
 
