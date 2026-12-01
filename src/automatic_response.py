@@ -99,7 +99,8 @@ def evidence(db, settings, case, run, now):
                 continue
             source_time = alert["source_timestamp"]
             if (
-                original.get("src_ip") != target
+                original.get("decoder") == "pf"
+                or original.get("src_ip") != target
                 or original.get("dst_ip") != DESTINATION
                 or original.get("rule") not in settings.auto_response_rule_ids
                 or original["level"] < max(settings.hi_level, 12)

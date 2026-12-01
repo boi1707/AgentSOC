@@ -50,6 +50,12 @@ SYSTEM = {
     "If evidence is missing or contradictory, use review and block_ip null.",
 }
 
+CORRELATION_GUIDANCE = (
+    " A pfSense row marked observation_type=correlation is one Wazuh same-source block correlation alert. "
+    "Its fields describe the delivered alert. Do not infer individual events or packet counts from it. "
+    "Firewall block correlation alone does not establish an attack."
+)
+
 
 def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
     # One mapping is shared across all agents within this incident.
@@ -57,6 +63,7 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
     findings = {}
     valid = set()
     invalid_citations = False
+    correlations = {a["id"] for a in incident["alerts"] if a.get("observation_type") == "correlation"}
     retrieval = incident.get("indexer_retrieval")
     context_ids = {a["id"] for a in safe if a.get("evidence_class") == "contextual"}
     retrieval_instruction = (
@@ -70,6 +77,8 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
         valid.update(ids)
         if alerts:
             system = SYSTEM[role] + (retrieval_instruction if retrieval and role == "host" else "")
+            if role == "net" and correlations:
+                system += CORRELATION_GUIDANCE
             finding = Finding.model_validate(llm.ask(anon, cid, role, system, alerts, ids))
         else:
             finding = Finding(finding=f"No current {role} evidence; role skipped without a provider call.")
@@ -96,6 +105,8 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
             "relationship": "Shared entities indicate correlation, not causation or proof of current attack.",
         }
     system = SYSTEM["judge"]
+    if correlations:
+        system += CORRELATION_GUIDANCE
     if retrieval:
         payload["indexer_retrieval_status"] = retrieval["status"]
         system += retrieval_instruction + " Attack requires explicit support from at least one primary alert."
@@ -117,6 +128,9 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
         verdict.verdict = "review"
         review_reason = "Contradictory, incomplete or inconsistent current-incident support"
     primary_support = set(verdict.supporting_evidence) - context_ids
+    if verdict.verdict == "attack" and primary_support and primary_support <= correlations:
+        verdict.verdict = "review"
+        review_reason = "Firewall block correlation alone does not establish an attack"
     if verdict.verdict == "attack" and (
         not primary_support
         or not verdict.reason.strip()
