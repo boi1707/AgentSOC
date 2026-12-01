@@ -1,12 +1,15 @@
 import json
 import time
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from src.adapters.wazuh import normalize
+from src.automatic_response import evidence as automatic_evidence
 from src.incident import Grouper
+from src.response import candidate
 from src.storage import Store
 from tests.conftest import windows
 from tests.test_copilot import thread
@@ -24,6 +27,14 @@ def production_alerts():
     return json.loads(
         Path(__file__).with_name("fixtures").joinpath("wazuh_production_network_evidence.json").read_text()
     )
+
+
+@pytest.fixture
+def multicast_alert(production_alerts):
+    alert = deepcopy(production_alerts["udp"])
+    alert["rule"]["level"] = 7
+    alert["data"].update(src_addr="172.22.50.1", dst_addr="224.0.0.251")
+    return alert
 
 
 @pytest.mark.parametrize(
@@ -54,6 +65,94 @@ def test_snort3_accepts_valid_custom_rule_and_matching_numeric_signature(product
     alert["rule"]["id"] = 100200
     alert["data"].update(sid=1000004, rule="1:1000004:1")
     assert normalize(alert)["evidence"]["kind"] == "net"
+
+
+@pytest.mark.parametrize("rule", ["100100", "100101", "100102", "100110", "100112", "100114", "100116"])
+def test_snort3_custom_rules_retain_unicast_classification(production_alerts, rule):
+    alert = production_alerts["udp"]
+    alert["rule"]["id"] = rule
+    result = normalize(alert)
+    assert result["event_type"] == "network"
+    assert result["evidence"]["kind"] == "net"
+    assert result["entities"] == ["ip:172.22.50.10", "ip:160.250.132.244"]
+
+
+@pytest.mark.parametrize(
+    "source,destination,canonical_destination",
+    [
+        ("172.22.50.1", "224.0.0.251", "224.0.0.251"),
+        ("172.22.50.1", "239.255.255.250", "239.255.255.250"),
+        ("fe80::1", "FF02:0000:0000:0000:0000:0000:0000:00FB", "ff02::fb"),
+    ],
+)
+def test_snort3_preserves_multicast_destination_as_evidence(
+    multicast_alert, source, destination, canonical_destination
+):
+    multicast_alert["data"].update(src_addr=source, dst_addr=destination, dstip=canonical_destination)
+    result = normalize(multicast_alert)
+    row = result["evidence"]
+    assert result["event_type"] == row["event_type"] == "network"
+    assert (row["kind"], row["rule"], row["proto"]) == ("net", "100116", "UDP")
+    assert (row["src_ip"], row["dst_ip"]) == (source, destination)
+    assert result["ips"] == [source, canonical_destination]
+    assert result["entities"] == ["ip:" + source]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"src_addr": "224.0.0.251"},
+        {"src_addr": "ff02::1", "dst_addr": "ff02::fb"},
+        {"src_addr": "::ffff:224.0.0.251", "dst_addr": "ff02::fb"},
+        {"src_addr": "0.0.0.0"},
+        {"src_addr": "127.0.0.1"},
+        {"src_addr": "172.22.50.1:5353"},
+        {"dst_addr": "224.0.0.251/32"},
+        {"dst_addr": "0.0.0.0"},
+        {"dst_addr": "127.0.0.1"},
+        {"dst_addr": "ff02::fb"},
+        {"src_addr": "fe80::1", "dst_addr": "ff02::fb%eth0"},
+        {"dstip": "239.255.255.250"},
+        {"srcip": "224.0.0.251"},
+    ],
+)
+def test_multicast_destination_cannot_bypass_endpoint_validation(multicast_alert, fields):
+    multicast_alert["data"].update(fields)
+    multicast_alert["agent"] = {"id": "031", "name": "ids-sensor", "ip": "192.0.2.31"}
+    result = normalize(multicast_alert)
+    assert result["evidence"]["kind"] == "generic"
+    assert result["entities"] == [] and result["correlation_status"] == "uncorrelated"
+
+
+def test_native_pf_destination_validation_is_unchanged(production_alerts):
+    alert = production_alerts["pfsense"]
+    assert normalize(alert)["evidence"]["kind"] == "net"
+    alert["data"]["dstip"] = "224.0.0.251"
+    assert normalize(alert)["evidence"]["kind"] == "generic"
+
+
+def test_unrelated_snort3_sources_do_not_group_by_multicast_destination(multicast_alert):
+    second = deepcopy(multicast_alert)
+    second["id"] = "second-source"
+    second["data"]["src_addr"] = "172.22.50.2"
+    group = Grouper(quiet=0)
+    for alert in (multicast_alert, second):
+        group.add(alert, now=10)
+    first_incident, second_incident = group.ready(now=10)
+    assert first_incident["entities"] == ["ip:172.22.50.1"]
+    assert second_incident["entities"] == ["ip:172.22.50.2"]
+    for incident in (first_incident, second_incident):
+        assert incident["alerts"][0]["dst_ip"] == "224.0.0.251" and len(incident["raw_ids"]) == 1
+
+
+def test_multicast_ingest_obeys_existing_level_seven_floor(console, settings, multicast_alert):
+    multicast_alert["rule"]["level"] = 6
+    assert not ingest(console, settings, multicast_alert)
+    multicast_alert["rule"]["level"] = 7
+    assert ingest(console, settings, multicast_alert)
+    response = console.get("/api/v1/alerts/" + multicast_alert["id"])
+    assert response.status_code == 200
+    assert response.json()["normalized"]["evidence"]["dst_ip"] == "224.0.0.251"
 
 
 @pytest.mark.parametrize(
@@ -199,16 +298,17 @@ def test_production_review_requires_manual_preparation_and_explicit_human_approv
         assert db.execute("SELECT count(*) FROM managed_block_leases").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("name", ["rdp", "pfsense"])
+@pytest.mark.parametrize("name", ["rdp", "pfsense", "multicast"])
 def test_production_review_replay_preserves_original_and_cannot_prepare(
     production_alerts,
+    multicast_alert,
     live_pf,  # noqa: F811
     settings,
     name,
 ):
     client, worker, operations = live_pf
     recorded_provider(settings, worker)
-    alert = production_alerts[name]
+    alert = multicast_alert if name == "multicast" else production_alerts[name]
     case, run = finish_received_review(client, worker, settings, alert)
 
     def stored_rows():
@@ -239,6 +339,67 @@ def test_production_review_replay_preserves_original_and_cannot_prepare(
         assert not db.execute("SELECT 1 FROM actions").fetchone()
         assert not db.execute("SELECT 1 FROM managed_block_leases").fetchone()
     assert set(operations) == {"observe"}
+
+
+def test_multicast_only_evidence_cannot_authorize_pf_containment(
+    multicast_alert,
+    live_pf,  # noqa: F811
+    settings,
+):
+    client, worker, operations = live_pf
+    settings.auto_response_rule_ids = ("100116",)
+    recorded_provider(settings, worker, attack=True)
+    multicast_alert["rule"]["level"] = 13
+    multicast_alert["data"]["src_addr"] = "10.100.27.10"
+    case, run = finish_received_review(client, worker, settings, multicast_alert)
+    assert case["verdict"]["block_ip"] is None
+    assert "independent evidence" in case["verdict"]["review_reason"]
+    assert run["evidence"]["alerts"][0]["dst_ip"] == "224.0.0.251"
+    url = thread(client, incident_id=case["id"])
+    manual = client.post(url + "/actions", json=MANUAL)
+    assert manual.status_code == 409 and "authorized direction" in manual.json()["error"]["message"]
+
+    # An existing attack judgment in the fixture must still pass the live direction gate.
+    attack = {**case["verdict"], "verdict": "attack", "confidence": 0.99, "block_ip": "10.100.27.10"}
+    case["verdict"] = attack
+    with worker.store.connect() as db:
+        db.execute("UPDATE cases SET verdict=? WHERE id=?", (json.dumps(attack), case["id"]))
+        db.execute("UPDATE runs SET verdict=? WHERE id=?", (json.dumps(attack), run["id"]))
+        stored_run = db.execute("SELECT * FROM runs WHERE id=?", (run["id"],)).fetchone()
+        assert automatic_evidence(db, settings, case, stored_run, time.time()) == (
+            "untrusted_or_ineligible_evidence",
+            None,
+            [],
+        )
+    standard = client.post(url + "/actions", json={"policy": "standard"})
+    assert standard.status_code == 409 and "authorized direction" in standard.json()["error"]["message"]
+    assert not worker.tick_managed()
+    with worker.store.connect() as db:
+        assert not db.execute("SELECT 1 FROM actions").fetchone()
+        assert not db.execute("SELECT 1 FROM managed_block_leases").fetchone()
+    assert set(operations) == {"observe"}
+
+
+def test_legacy_ssh_cannot_propose_multicast_only_evidence(multicast_alert, settings):
+    settings.response_mode = "ssh"
+    row = normalize(multicast_alert)["evidence"]
+    case = {
+        "synthetic": False,
+        "restore": {},
+        "verdict": {
+            "verdict": "attack",
+            "mode": "live",
+            "confidence": 0.99,
+            "grounded": 1,
+            "block_ip": row["src_ip"],
+            "evidence_ids": [row["id"]],
+        },
+        "incident": {"alerts": [row]},
+    }
+    with pytest.raises(ValueError, match="cited network source"):
+        candidate(case, settings)
+    row["dst_ip"] = "172.22.50.10"
+    assert candidate(case, settings) == row["src_ip"]
 
 
 @pytest.mark.parametrize(

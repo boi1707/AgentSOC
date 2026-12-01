@@ -18,6 +18,12 @@ or rule 100010. Production Snort 3 uses the Wazuh `json` decoder and the
 lost their network classification. Rule 100116 had a legacy `network` group
 and could bypass validation of the Snort 3 metadata.
 
+The read-only VPS comparison of commit `fd929da` against 4,478 production alerts
+found 29 rule 100116 alerts that changed from network to generic. Every affected
+alert had a multicast destination, including `224.0.0.251` and `239.255.255.250`.
+The shared validator rejected multicast at either endpoint. Snort 3 now accepts a
+valid multicast destination as an observation and continues to reject multicast sources.
+
 ## Accepted evidence and its limits
 
 - Both rules require decoder `pf`, the `pfsense` group, and the corresponding
@@ -52,6 +58,12 @@ and could bypass validation of the Snort 3 metadata.
   detection. Other rules that meet the same structural checks can also qualify.
   [Wazuh custom rules](https://documentation.wazuh.com/current/user-manual/ruleset/rules/custom.html)
   [Snort 3 JSON fields](https://docs.snort.org/start/alert_logging)
+- Valid Snort 3 IPv4 and IPv6 multicast destinations retain their original
+  address in the evidence row. Malformed, scoped, unspecified and loopback
+  addresses still fail endpoint validation, as do multicast sources and
+  conflicting aliases. Multicast destinations stay out of shared incident
+  correlation keys. VirusTotal excludes multicast addresses both when it
+  queues IP jobs and when it decides whether to send a request.
 - An invalid recognized Snort 3 or pfSense candidate stays out of the legacy
   network path, even with a broad `network` or `firewall` group. Sensor agent
   names and management IPs stay out of correlation keys. The Wazuh manager
@@ -71,7 +83,9 @@ go through the existing pseudonymization and leak checks. The raw filter log and
 embedded previous output stay in the original received payload.
 
 The judge can retain a review or benign verdict. A correlation alone cannot
-establish an attack, even if the model reports one. Standard Policy still requires
+establish an attack, even if the model reports one. Multicast evidence, including
+routine mDNS and SSDP, also requires independent current evidence to support an
+attack verdict. Standard Policy still requires
 its attack, confidence, grounding, and cited-source checks. Manual Analyst Policy
 still requires received, non-synthetic evidence and one unambiguous current network
 source with the original direction. Live preparation and confirmation retain all
@@ -81,6 +95,9 @@ intent expiry, and duplicate or replay protection. A prepared intent leaves the
 firewall untouched. An explicit approval queues a separately validated lease.
 Native pfSense evidence cannot satisfy the automatic response policy, including
 when its Wazuh rule is allowlisted or overridden to a higher level.
+Multicast-only evidence cannot satisfy the existing live pfSense destination-scope
+check. Legacy live SSH proposals also require a cited non-multicast observation
+from the proposed source.
 
 The optional fields use the existing version 2 JSON evidence envelope and SQLite
 schema. This release adds no migration or historical backfill. Existing stored
@@ -122,9 +139,22 @@ duplicate.
    fail live preparation for evidence whose original direction their normalizer
    cannot verify. Reinstall the candidate image on the copy and verify fresh
    delivery again.
+7. Check rule 100116 for IPv4 and IPv6 multicast destinations. Compare the raw
+   endpoints with both the normalized row and the investigation snapshot. Check
+   that two unrelated sources sharing one multicast destination stay in separate
+   incidents, enrichment queues no reputation request for the destination, and
+   multicast-only evidence cannot prepare a live containment intent.
+8. Repeat the VPS compatibility comparison against the same consistent snapshot
+   of 4,478 alerts. Use the candidate image in a network-isolated container with
+   a read-only snapshot mount. Compare the stored classification with the
+   candidate normalizer and record aggregate results. Acceptance requires 4/4
+   required samples, zero normalization errors, and zero net-to-non-net
+   regressions. Verify that the 29 previously regressed rule 100116 multicast
+   alerts stay network evidence and that the nine expected rule 87702 corrections
+   still classify as network. Record the candidate SHA and corpus size.
 
 The isolated regression command is
-`python -m pytest -q tests/test_production_network_evidence.py tests/test_pfsense_evidence.py tests/test_core.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
+`python -m pytest -q tests/test_production_network_evidence.py tests/test_pfsense_evidence.py tests/test_core.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_external_integrations.py tests/test_evidence_privacy_grounding.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
 
 ## Production deployment and rollback
 

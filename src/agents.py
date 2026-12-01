@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .incident import has_multicast_destination
+
 
 class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -55,6 +57,10 @@ CORRELATION_GUIDANCE = (
     "Its fields describe the delivered alert. Do not infer individual events or packet counts from it. "
     "Firewall block correlation alone does not establish an attack."
 )
+MULTICAST_GUIDANCE = (
+    " Treat multicast traffic, including routine mDNS and SSDP, as network observations. "
+    "Require independent current evidence to infer malicious intent from those observations."
+)
 
 
 def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
@@ -64,6 +70,10 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
     valid = set()
     invalid_citations = False
     correlations = {a["id"] for a in incident["alerts"] if a.get("observation_type") == "correlation"}
+    multicast = {a["id"] for a in incident["alerts"] if a["kind"] == "net" and has_multicast_destination(a)}
+    network_guidance = (CORRELATION_GUIDANCE if correlations else "") + (
+        MULTICAST_GUIDANCE if multicast else ""
+    )
     retrieval = incident.get("indexer_retrieval")
     context_ids = {a["id"] for a in safe if a.get("evidence_class") == "contextual"}
     retrieval_instruction = (
@@ -77,8 +87,8 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
         valid.update(ids)
         if alerts:
             system = SYSTEM[role] + (retrieval_instruction if retrieval and role == "host" else "")
-            if role == "net" and correlations:
-                system += CORRELATION_GUIDANCE
+            if role == "net":
+                system += network_guidance
             finding = Finding.model_validate(llm.ask(anon, cid, role, system, alerts, ids))
         else:
             finding = Finding(finding=f"No current {role} evidence; role skipped without a provider call.")
@@ -104,9 +114,7 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
             "citable_for_current_verdict": False,
             "relationship": "Shared entities indicate correlation, not causation or proof of current attack.",
         }
-    system = SYSTEM["judge"]
-    if correlations:
-        system += CORRELATION_GUIDANCE
+    system = SYSTEM["judge"] + network_guidance
     if retrieval:
         payload["indexer_retrieval_status"] = retrieval["status"]
         system += retrieval_instruction + " Attack requires explicit support from at least one primary alert."
@@ -128,9 +136,13 @@ def analyze(incident, anon, cid, llm, threshold=0.85, context=None):
         verdict.verdict = "review"
         review_reason = "Contradictory, incomplete or inconsistent current-incident support"
     primary_support = set(verdict.supporting_evidence) - context_ids
-    if verdict.verdict == "attack" and primary_support and primary_support <= correlations:
+    if verdict.verdict == "attack" and primary_support and primary_support <= (correlations | multicast):
         verdict.verdict = "review"
-        review_reason = "Firewall block correlation alone does not establish an attack"
+        review_reason = (
+            "Multicast traffic requires independent evidence of an attack"
+            if primary_support & multicast
+            else "Firewall block correlation alone does not establish an attack"
+        )
     if verdict.verdict == "attack" and (
         not primary_support
         or not verdict.reason.strip()

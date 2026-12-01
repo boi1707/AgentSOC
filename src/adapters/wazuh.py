@@ -113,28 +113,31 @@ class WazuhAlert(BaseModel):
         return value
 
 
-def _network_address(value):
+def _network_address(value, *, allow_multicast=False):
     if not isinstance(value, str) or "%" in value:
         return None
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
         return None
-    if not (address.is_unspecified or address.is_loopback or address.is_multicast):
+    if not (address.is_unspecified or address.is_loopback or (address.is_multicast and not allow_multicast)):
         return address
     return None
 
 
-def _network_endpoints(data, fields, aliases):
-    src, dst = (_network_address(data.get(key)) for key in fields)
-    if src is None or dst is None or src.version != dst.version:
-        return None
-    if any(
-        key in data and _network_address(data[key]) != address
-        for key, address in zip(aliases, (src, dst), strict=True)
+def _network_endpoints(data, fields, aliases, *, allow_multicast_destination=False):
+    endpoints = []
+    for field, alias, allow_multicast in zip(
+        fields, aliases, (False, allow_multicast_destination), strict=True
     ):
-        return None
-    return src, dst
+        address = _network_address(data.get(field), allow_multicast=allow_multicast)
+        if address is None or (
+            alias in data and _network_address(data[alias], allow_multicast=allow_multicast) != address
+        ):
+            return None
+        endpoints.append(address)
+    src, dst = endpoints
+    return (src, dst) if src.version == dst.version else None
 
 
 def _snort3_evidence(data, decoder, rule_id, groups):
@@ -160,7 +163,12 @@ def _snort3_evidence(data, decoder, rule_id, groups):
         )
         if not match or int(match[1]) != sid:
             return False
-    return _network_endpoints(data, ("src_addr", "dst_addr"), ("srcip", "dstip")) is not None
+    return (
+        _network_endpoints(
+            data, ("src_addr", "dst_addr"), ("srcip", "dstip"), allow_multicast_destination=True
+        )
+        is not None
+    )
 
 
 def _pfsense_evidence(data, decoder, rule_id, groups):

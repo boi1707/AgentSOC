@@ -2,6 +2,7 @@ import ipaddress
 import subprocess
 
 from .anon import Anon
+from .incident import has_multicast_destination
 
 
 def candidate(case, settings):
@@ -32,7 +33,9 @@ def candidate(case, settings):
     sources = {
         a.get("src_ip")
         for a in case["incident"]["alerts"]
-        if a["kind"] == "net" and a["id"] in verdict.get("evidence_ids", [])
+        if a["kind"] == "net"
+        and a["id"] in verdict.get("evidence_ids", [])
+        and (settings.response_mode != "ssh" or not has_multicast_destination(a))
     }
     if str(ip) not in sources:
         raise ValueError("Target is not a cited network source")
