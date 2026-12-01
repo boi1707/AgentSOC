@@ -234,8 +234,7 @@ def create_app(settings=None, *, worker=None, managed_transport=None, managed_cl
                 raise ValueError()
         except (ValueError, TypeError, AttributeError, KeyError):
             raise HTTPException(422, "Malformed Wazuh alert") from None
-        native_pfsense_drop = level == 5 and row.get("decoder") == "pf" and row["rule"] == "87701"
-        if level < 7 and not native_pfsense_drop:
+        if level < 7:
             return {"accepted": False, "reason": "below_level_7"}
         accepted = request.app.state.service.store.ingest(
             data, host_ips=config.host_ips, synthetic=config.demo, source=config.wazuh_source

@@ -1,4 +1,4 @@
-# pfSense network evidence normalization
+# pfSense and Snort 3 network evidence normalization
 
 ## Root cause
 
@@ -11,6 +11,12 @@ contained zero network sources, so Manual Analyst preparation returned HTTP 409.
 The stored review verdict was consistent with the evidence available to that run.
 [Wazuh rules](https://github.com/wazuh/wazuh/blob/master/ruleset/rules/0540-pfsense_rules.xml)
 [Wazuh decoder](https://github.com/wazuh/wazuh/blob/master/ruleset/decoders/0455-pfsense_decoders.xml)
+
+The first PR revision also narrowed the Snort fallback to the legacy decoder
+or rule 100010. Production Snort 3 uses the Wazuh `json` decoder and the
+`snort3` group, so DEMO-02 rule 100102 and the ICMP rule 100101 would have
+lost their network classification. Rule 100116 had a legacy `network` group
+and could bypass validation of the Snort 3 metadata.
 
 ## Accepted evidence and its limits
 
@@ -31,17 +37,28 @@ The stored review verdict was consistent with the evidence available to that run
   describe the delivered correlation record. Embedded prior log text and Wazuh
   counters do not produce packet rows, additional evidence IDs, or a packet count.
   AgentSOC's row `count` tracks grouped deliveries.
-- Rule 87701 at native level 5 is accepted if forwarded and validated. Wazuh's
-  stock rule uses `no_log` and this repository's Wazuh integration sample forwards
-  level 7 and above. Some deployments will therefore see only 87702. Leave the
-  Wazuh rules and forwarding configuration under their existing operator ownership.
+- The live ingest route admits level 7 and above for all decoders. The normalizer
+  supports level-5 rule 87701 for offline and diagnostic evidence. Wazuh's stock
+  rule uses `no_log`, and the repository Wazuh integration sample forwards level 7
+  and above.
   [AgentSOC Wazuh integration sample](../config/wazuh/integration.xml)
-- A pfSense candidate's management address and agent name cannot create correlation
-  keys. The Wazuh manager identity also stays out of correlation keys for other
-  alerts. Windows/Sysmon and the configured Snort rule 100010 retain their evidence
-  classes. Other network integrations can use the existing explicit network groups
-  or Snort decoder. An ungrouped, unknown rule with only a decoded IP does not
-  produce authorization-grade network evidence.
+- The Snort 3 JSON path requires decoder `json`, the explicit `agentsoc`,
+  `snort3`, and `ids` groups, a Wazuh custom rule ID (100000–120000), and a
+  positive numeric `data.sid`. When Snort supplies `data.rule` in
+  `gid:sid:rev` format, its SID must match `data.sid`. Both structured
+  `src_addr` and `dst_addr` must be valid same-family IPs. Endpoint aliases
+  must agree. The reviewed fixtures cover rules 100101 (ICMP), 100102 (RDP),
+  and 100116 (UDP). The Wazuh rule and Snort SID identify different layers of
+  detection. Other rules that meet the same structural checks can also qualify.
+  [Wazuh custom rules](https://documentation.wazuh.com/current/user-manual/ruleset/rules/custom.html)
+  [Snort 3 JSON fields](https://docs.snort.org/start/alert_logging)
+- An invalid recognized Snort 3 or pfSense candidate stays out of the legacy
+  network path, even with a broad `network` or `firewall` group. Sensor agent
+  names and management IPs stay out of correlation keys. The Wazuh manager
+  identity also stays out of correlation keys for other alerts. Windows/Sysmon,
+  the legacy Snort decoder and group, repository rule 100010, and the existing
+  explicit groups for other network integrations retain their classifications.
+  Endpoint fields alone do not establish network evidence for arbitrary JSON.
 
 ## Policy, investigation, and database compatibility
 
@@ -84,25 +101,30 @@ duplicate.
    the dry-run smoke test and the [live staging procedure](UNIFIED_LIVE_RESPONSE_UX.md)
    for readiness and authorization testing. Keep automatic response disabled and
    use a mocked broker for confirmation tests.
-3. Observe a newly received, genuine staging 87702 delivery through the approved
-   Wazuh feed. Compare its original payload, normalized envelope, and investigation
-   evidence. Verify the direction and available metadata, one correlation evidence
-   ID, and no shared management entity. Check the guarded network and judge inputs
-   for pseudonymized endpoint and host values.
-4. For a completed live review of an in-scope source and destination, prepare a
-   Manual Analyst intent with an approver account. Verify its run ID, source, and
-   evidence ID. Confirm Standard Policy rejects the review and that preparation
-   leaves action and lease execution empty. Exercise explicit approval and expiry
-   via the mocked broker. Confirm a replay of a historical generic snapshot still
-   presents the original evidence.
-5. Use a disposable copy of the staging database to rehearse an image rollback.
+3. For DEMO-01, observe a new genuine rule 87702 delivery through the approved
+   staging Wazuh feed. Compare the original payload, normalized envelope, and
+   investigation evidence. Verify the direction, available metadata, one correlation
+   evidence ID, and absence of shared management entities. Check the guarded inputs
+   for pseudonymized endpoint and host values. Confirm correlation alone leaves
+   Standard Policy and automatic response ineligible.
+4. For DEMO-02, observe a new genuine Snort 3 rule 100102 RDP delivery. Verify
+   network classification and original direction in its investigation. Check that
+   ICMP 100101 and UDP 100116 also classify as network when available. For each
+   completed, in-scope live review from DEMO-01 and DEMO-02, verify that Standard
+   Policy rejects and that Manual Analyst preparation references the correct run,
+   source, and evidence IDs. Confirm preparation creates no executing action or lease.
+5. Exercise explicit approval, lease expiration, and replay rejection with the
+   mocked broker. On an independently authorized staging appliance, repeat
+   DEMO-02 using the existing live staging procedure. Record the approved lease,
+   independently observed TCP interruption and recovery, and verified cleanup.
+6. Use a disposable copy of the staging database to rehearse an image rollback.
    Confirm preexisting evidence and verdicts are readable and that older binaries
    fail live preparation for evidence whose original direction their normalizer
    cannot verify. Reinstall the candidate image on the copy and verify fresh
    delivery again.
 
 The isolated regression command is
-`python -m pytest -q tests/test_pfsense_evidence.py tests/test_core.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
+`python -m pytest -q tests/test_production_network_evidence.py tests/test_pfsense_evidence.py tests/test_core.py tests/test_copilot.py tests/test_live_copilot_broker.py tests/test_automatic_response.py tests/test_wazuh_retrieval.py tests/test_sysmon_evidence.py`.
 
 ## Production deployment and rollback
 
@@ -119,10 +141,10 @@ Use a separately authorized operator maintenance window after staging acceptance
    image revisions, application and worker health, and broker readiness before
    resuming the approved flow. No firewall ruleset, broker acceptance, or Wazuh
    configuration change is required for this release.
-3. Observe the next genuine production alert and check the original record and new
-   investigation through the authorized UI. Confirm the normalized metadata and
-   expected policy status. Retain historical cases for comparison without injecting
-   or replaying signals into the production ingest feed.
+3. Observe the next genuine pfSense and Snort 3 production deliveries and check the
+   original records and new investigations through the authorized UI. Confirm the
+   normalized metadata and expected policy status. Use historical cases for
+   read-only comparison.
 4. If validation fails, suspend new approvals and use the
    [existing live-response rollback procedure](UNIFIED_LIVE_RESPONSE_UX.md#safe-rollback-and-acceptance-checklist)
    to preserve and reconcile any outstanding leases before stopping the cleanup

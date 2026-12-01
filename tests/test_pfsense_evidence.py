@@ -183,13 +183,13 @@ def ingest(client, settings, alert):
     return response.json()["accepted"]
 
 
-def test_native_drop_admission_keeps_existing_low_level_filter(console, settings):
-    assert ingest(console, settings, pf_alert(rule="87701"))
-    invalid = pf_alert("invalid", rule="87701", dstip=None)
-    assert not ingest(console, settings, invalid)
-    assert not ingest(console, settings, snort(level=5))
-    result = console.get("/api/v1/alerts/pf-1").json()["normalized"]["evidence"]
-    assert result["kind"] == "net" and result["level"] == 5
+def test_ingest_filters_levels_below_seven_for_all_network_decoders(console, settings):
+    assert not ingest(console, settings, pf_alert(rule="87701"))
+    assert not ingest(console, settings, snort(level=6))
+    assert ingest(console, settings, snort(level=7))
+    assert ingest(console, settings, pf_alert("correlation"))
+    stored = console.get("/api/v1/alerts").json()["items"]
+    assert {row["id"] for row in stored} == {"n1", "correlation"}
 
 
 def recorded_provider(settings, service, *, attack=False):
@@ -374,10 +374,11 @@ def test_manual_pf_eligibility_still_fails_closed(live_pf, settings, scenario, d
     assert set(operations) == {"observe"}
 
 
-def test_auto_policy_excludes_pf_even_with_attack_and_allowlisted_high_level_rule(live_pf, settings):
+@pytest.mark.parametrize("rule", ["87701", "87702"])
+def test_auto_policy_excludes_pf_even_with_attack_and_allowlisted_high_level_rule(live_pf, settings, rule):
     client, worker, operations = live_pf
     recorded_provider(settings, worker, attack=True)
-    alert = pf_alert(rule="87701")
+    alert = pf_alert(rule=rule)
     alert["rule"]["level"] = 13
     assert ingest(client, settings, alert)
     companion = snort(aid="net-2", level=13, src=SOURCE, dst=DESTINATION)
