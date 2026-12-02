@@ -155,6 +155,7 @@ class Store:
         expected_run=None,
         settings=None,
         authenticated=False,
+        channel=None,
     ):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -213,6 +214,8 @@ class Store:
                     actor if action == "reject" else None,
                 ),
             )
+            if channel:
+                db.execute("INSERT INTO response_decision_channels VALUES(?,?)", (intent.lastrowid, channel))
             if managed:
                 self.managed.queue(db, case, run, intent.lastrowid, ip, actor, now)
             self.audit(actor, "response." + action, cid, "claimed", db=db)

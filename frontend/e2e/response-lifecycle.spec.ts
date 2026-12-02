@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { duration } from "../src/ResponseLifecycle";
+import { duration } from "../src/responseLabels";
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -45,6 +45,8 @@ test("response timing, authoritative countdown and cross-channel refresh", async
             target: "10.100.27.10",
             mode: "pfsense",
             status,
+            current: true,
+            destination_scope: "172.22.50.10",
             created: deadline - 900,
             expires: deadline,
             ttl: 60,

@@ -11,9 +11,12 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
-CALLBACK_PATTERN = re.compile(r"(?:as:[ai]:[a-f0-9]{32}|ac:[ai]:[a-f0-9]{32}(?::[a-f0-9]{16})?)")
+CALLBACK_PATTERN = re.compile(
+    r"(?:sel:[a-f0-9]{32}|as:[ai]:[a-f0-9]{32}|ac:[ai]:[a-f0-9]{32}(?::[a-f0-9]{16})?)"
+)
 
 
 def verify_telegram_ingress(headers, webhook_secret):
@@ -201,6 +204,20 @@ class DeliveryLedger:
 def query_text(result):
     if "error" in result:
         return str(result["error"]["message"])[:3500]
+    if "prepared_intents" in result:
+        rows = result["prepared_intents"]
+        if not rows:
+            return "No selectable prepared responses in this conversation. Use /link or /use to switch conversations."
+        lines = ["Prepared responses in this conversation"]
+        for index, row in enumerate(rows, start=1):
+            deadline = datetime.fromtimestamp(row["expires"], UTC).strftime("%Y-%m-%d %H:%M UTC")
+            lines.append(
+                f"{index}. Incident {row['case_id']} · target {row['target']} · {row['policy']} · {row['mode']}\n"
+                f"Approval deadline {deadline}\n/select {row['id']}"
+            )
+        if result["prepared_more"]:
+            lines.append(f"Next page: /prepared {result['prepared_page'] + 1}")
+        return "\n\n".join(lines)
     if "copilot_text" in result:
         return result["copilot_text"][:3500]
     if result.get("response_kind") in {"conversation", "response"}:
@@ -213,15 +230,15 @@ def query_text(result):
             return (
                 "AgentSOC ? "
                 + state_label(action["status"], result.get("language", "vi"))
-                + f"\nMode: {action['mode']}\nTechnical details ? Intent: {action['id']} ? Status: {action['status']}"
+                + f"\nMode: {action['mode']}\nTechnical details ? Response Intent ID: {action['id']} ? Status: {action['status']}"
                 + ("\nIndependent traffic verification: Not recorded" if action["mode"] == "pfsense" else "")
             )
         decision = result.get("confirmation_decision")
         commands = [decision] if decision in {"approve", "reject"} else ["approve", "reject"]
         suffix = "\n" + "\n".join(f"/confirm {action['id']} {choice}" for choice in commands)
         details = (
-            f"Intent {action['id']} · {action['approval_policy']} · {action['mode']}\n"
-            f"Incident {action['case_id']} · run {action['run_id']}\n"
+            f"Response Intent ID {action['id']} · {action['approval_policy']} · {action['mode']}\n"
+            f"Incident ID {action['case_id']} · Investigation Run ID {action['run_id']}\n"
             f"Source: {action['target']} · Verdict: {action['original_judge_verdict']}\n"
             f"Evidence: {', '.join(action['evidence_ids'])}\n"
             f"Gaps: {'; '.join(action['evidence_gaps'])}\n"
@@ -282,6 +299,15 @@ def query_text(result):
 
 def query_reply(result):
     body = {"chat_id": result["chat_id"], "text": query_text(result)}
+    prepared = result.get("prepared_intents") or []
+    if prepared:
+        body["reply_markup"] = {
+            "inline_keyboard": [
+                [{"text": f"Review response {index}", "callback_data": "sel:" + row["id"]}]
+                for index, row in enumerate(prepared, start=1)
+                if re.fullmatch(r"[a-f0-9]{32}", row["id"])
+            ]
+        }
     action = result.get("copilot_action")
     if action and action["status"] == "prepared" and re.fullmatch(r"[a-f0-9]{32}", action["id"]):
         decision = result.get("confirmation_decision")

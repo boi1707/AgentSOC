@@ -103,7 +103,9 @@ async def telegram(request: Request):
         result = await asyncio.to_thread(dispatch, repo, settings, payload, dict(user))
         action = result.get("copilot_action")
         if action and action.get("status") == "prepared":
-            telegram_response.grant(repo, settings, payload, username, action)
+            telegram_response.grant(
+                repo, settings, payload, username, action, select=result.pop("select_intent", False)
+            )
     except HTTPException as exc:
         result = {"error": {"code": exc.status_code, "message": exc.detail}}
     result = safe(
@@ -133,13 +135,16 @@ async def telegram(request: Request):
 def dispatch(repo, settings, payload, user):
     owner = user["username"]
     if payload.callback_data is not None:
+        select = re.fullmatch(r"sel:([a-f0-9]{32})", payload.callback_data)
+        if select and payload.command == "/callback" and payload.callback_query_id:
+            return select_intent(repo, settings, payload, owner, select[1])
         match = re.fullmatch(r"(as|ac):([ai]):([a-f0-9]{32})(?::([a-f0-9]{16}))?", payload.callback_data)
         if payload.command != "/callback" or not payload.callback_query_id or not match:
             raise HTTPException(422, "Invalid proposal button")
         if auth.ROLES.get(user["role"], -1) < auth.ROLES["approver"]:
             raise HTTPException(403, "Insufficient permissions")
         if match[1] == "ac":
-            tid = copilot.telegram_thread(repo, owner, payload)
+            tid = copilot.telegram_thread(repo, owner, payload, require_link=True)
             return {
                 "copilot_action": telegram_response.confirm(
                     repo,
@@ -167,6 +172,7 @@ def dispatch(repo, settings, payload, user):
             run["id"],
             user["username"],
             authenticated=True,
+            channel="telegram",
         )
     parts = payload.command.split()
     if not parts:
@@ -197,6 +203,7 @@ def dispatch(repo, settings, payload, user):
             parts[2],
             user["username"],
             authenticated=True,
+            channel="telegram",
         )
     if command == "/status":
         from src.api.v1 import health_snapshot
@@ -205,11 +212,22 @@ def dispatch(repo, settings, payload, user):
     raise HTTPException(422, "Unsupported Telegram command. Use /help in a private bot chat.")
 
 
+def select_intent(repo, settings, payload, owner, iid):
+    telegram_response.mode(settings, payload)
+    with repo.connect() as db:
+        copilot_actions.authorized(db, owner)
+    tid = copilot.telegram_thread(repo, owner, payload, require_link=True)
+    return {
+        "copilot_action": copilot_actions.confirmation_preview(repo, owner, tid, iid),
+        "select_intent": True,
+    }
+
+
 def conversation_command(repo, settings, payload, owner, command, parts):
     if command in {"/start", "/help"}:
         return {
             "copilot_text": "AgentSOC Copilot: /analyze <incident>, /history, /new, /use <thread>, "
-            "/link <code>, /evidence <incident>, /prepare <justification>, /proposals, /select <intent>, "
+            "/link <code>, /evidence <incident>, /prepare <justification>, /prepared, /proposals, /select <intent>, "
             "/confirm <intent> approve|reject. Use /clear to archive the current conversation."
         }
     if command in {"/link", "/use"}:
@@ -233,14 +251,20 @@ def conversation_command(repo, settings, payload, owner, command, parts):
                 db.execute("UPDATE assistant_threads SET archived=1 WHERE id=? AND owner=?", (tid, owner))
         tid = copilot.telegram_thread(repo, owner, payload, create_new=True)
         return {"copilot_text": "New conversation " + tid}
-    if command in {"/prepare", "/proposals", "/confirm", "/select"}:
+    if command == "/select":
+        if len(parts) != 2:
+            raise HTTPException(422, "Use /select <Response Intent ID>")
+        return select_intent(repo, settings, payload, owner, parts[1])
+    if command == "/prepared":
+        if len(parts) > 2 or (len(parts) == 2 and not re.fullmatch(r"[1-9][0-9]{0,2}", parts[1])):
+            raise HTTPException(422, "Use /prepared or /prepared <page>")
+        tid = copilot.telegram_thread(repo, owner, payload, require_link=True)
+        return telegram_response.prepared(
+            repo, settings, payload, owner, tid, page=int(parts[1]) if len(parts) == 2 else 1
+        )
+    if command in {"/prepare", "/proposals", "/confirm"}:
         telegram_response.mode(settings, payload)
-        tid = copilot.telegram_thread(repo, owner, payload)
-        if command == "/select":
-            if len(parts) != 2 or not re.fullmatch(r"[a-f0-9]{32}", parts[1]):
-                raise HTTPException(422, "Use /select <intent ID>")
-            copilot.telegram_intent(repo, owner, payload, tid, parts[1])
-            return {"copilot_action": copilot_actions.confirmation_preview(repo, owner, tid, parts[1])}
+        tid = copilot.telegram_thread(repo, owner, payload, require_link=command == "/confirm")
         if command == "/confirm":
             if len(parts) != 3:
                 raise HTTPException(422, "Use /confirm <intent> approve|reject")

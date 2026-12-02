@@ -154,9 +154,10 @@ with store.connect() as db:
         "response_event_sequences",
         "operator_traffic_observations",
         "pfsense_broker_diagnostics",
+        "response_decision_channels",
     }
     assert after["automatic_responses"] == []
-    assert {row[0] for row in after["schema_migrations"]} == set(range(1, 9))
+    assert {row[0] for row in after["schema_migrations"]} == set(range(1, 10))
     assert all(after[name] == before[name] for name in before if name != "schema_migrations")
     assert_relationships(path)
     rollback_copy = tmp_path / "rollback-copy.sqlite3"

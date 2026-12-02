@@ -15,7 +15,7 @@ CONFIG = Path(os.environ.get("BRIDGE_CONFIG", "/etc/agentsoc-telegram/bridge.jso
 PRODUCTION_OFFSET = Path("/var/lib/agentsoc-telegram/next_offset")
 STAGING_OFFSET = Path("/var/lib/agentsoc-rc/poller/next_offset")
 LOG = logging.getLogger("agentsoc.telegram")
-RESPONSE_COMMANDS = {"/approve", "/ignore", "/reject", "/prepare", "/select", "/confirm"}
+RESPONSE_COMMANDS = {"/approve", "/ignore", "/reject", "/prepare", "/select", "/confirm", "/prepared"}
 READ_LIST_COMMANDS = {"/pending", "/review", "/incidents"}
 MAX_HTTP_BODY = 1024 * 1024
 
@@ -219,7 +219,13 @@ def response_operations(
         operations.append(
             ack(
                 callback_id,
-                body["text"] if "error" in result or not supported else "Decision receipt recorded.",
+                body["text"]
+                if "error" in result or not supported
+                else (
+                    "Preview opened for review."
+                    if isinstance(action, dict) and action.get("status") == "prepared"
+                    else "Decision receipt recorded."
+                ),
             )
         )
     operations.append(("sendMessage", body))

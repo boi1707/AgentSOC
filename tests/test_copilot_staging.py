@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from integrations.shuffle.agentsoc_bridge import query_reply, trusted_callback_request
-from scripts.migration_lab import V5_TABLES, V6_TABLES, V7_TABLES, V8_TABLES, snapshot
+from scripts.migration_lab import V5_TABLES, V6_TABLES, V7_TABLES, V8_TABLES, V9_TABLES, snapshot
 from src.api.main import create_app
 from src.shuffle import deliver_pending
 from src.thehive import sync_pending
@@ -66,8 +66,8 @@ assert case["verdict"]["verdict"] == "review" and not case["synthetic"]
     settings.shuffle_callback_secret = "acceptance-fixture-signing-secret-only"
     with TestClient(create_app(settings, worker=False)) as client:
         migrated = snapshot(settings.db)
-        assert set(migrated) - set(before) == V5_TABLES | V6_TABLES | V7_TABLES | V8_TABLES
-        assert {row[0] for row in migrated["schema_migrations"]} == {1, 2, 3, 4, 5, 6, 7, 8}
+        assert set(migrated) - set(before) == V5_TABLES | V6_TABLES | V7_TABLES | V8_TABLES | V9_TABLES
+        assert {row[0] for row in migrated["schema_migrations"]} == {1, 2, 3, 4, 5, 6, 7, 8, 9}
         for table in ("cases", "runs", "inbox", "incident_alerts", "actions"):
             assert migrated[table] == before[table]
         login = client.post(
@@ -183,7 +183,7 @@ def test_staging_copilot_v4_upgrade_bridge_delivery_thehive_and_rollback(
     assert result["verification_status"] == "not_verified"
     assert post_update(client, settings, button).json()["copilot_action"] == result
     assert client.post(url + "/actions/" + aid, json={"decision": "approve"}).json() == result
-    assert client.get(url).json()["actions"][0] == result
+    assert client.get(url).json()["actions"][0] == {**result, "current": True}
     sync_pending(store, settings, transport=transport)
     assert [(method, path) for method, path, _ in writes[2:]] == [
         ("PATCH", "/api/v1/case/~staging-case"),
@@ -246,5 +246,6 @@ with TestClient(create_app(settings, worker=False)) as client:
         *V6_TABLES,
         *V7_TABLES,
         *V8_TABLES,
+        *V9_TABLES,
     }:
         assert after[table] == before[table]

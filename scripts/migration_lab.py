@@ -23,6 +23,7 @@ V8_TABLES = {
     "operator_traffic_observations",
     "pfsense_broker_diagnostics",
 }
+V9_TABLES = {"response_decision_channels"}
 V5_TABLES = {
     "assistant_threads",
     "assistant_messages",

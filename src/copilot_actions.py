@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import math
+import re
 import time
 from uuid import uuid4
 
@@ -64,42 +65,59 @@ def preview(row, db=None):
         if value["approval_policy"] == "manual_analyst"
         else [],
     )
+    value["destination_scope"] = "172.22.50.10" if value["mode"] == LIVE_MODE else None
     if db is not None and value.get("action_id"):
-        lease = db.execute(
-            "SELECT * FROM managed_block_leases WHERE action_id=?", (value["action_id"],)
-        ).fetchone()
-        action = db.execute("SELECT ts FROM actions WHERE id=?", (value["action_id"],)).fetchone()
-        value["approved_at"] = action[0] if action else None
-        if lease:
-            value["lease"] = {
+        value.update(action_details(db, value["action_id"], value["status"]))
+    return value
+
+
+def action_details(db, action_id, status):
+    action = db.execute(
+        """SELECT a.ts,a.approved_by,a.rejected_by,d.channel AS approval_channel
+           FROM actions a LEFT JOIN response_decision_channels d ON d.action_id=a.id WHERE a.id=?""",
+        (action_id,),
+    ).fetchone()
+    lease = db.execute("SELECT * FROM managed_block_leases WHERE action_id=?", (action_id,)).fetchone()
+    value = {
+        "approved_at": action["ts"] if action and action["approved_by"] else None,
+        "approved_by": action["approved_by"] if action else None,
+        "rejected_by": action["rejected_by"] if action else None,
+        "approval_channel": action["approval_channel"] if action else None,
+    }
+    if lease:
+        expiration = lease["expires_at"]
+        if expiration is not None and lease["block_requested_at"] is not None and lease["block_ttl_seconds"]:
+            expiration = min(expiration, lease["block_requested_at"] + lease["block_ttl_seconds"])
+        value["lease"] = {
+            **{
                 key: lease[key]
                 for key in (
                     "id",
                     "created_at",
                     "activated_at",
-                    "expires_at",
                     "desired_state",
                     "observed_state",
                     "last_verified_at",
                     "last_error",
                 )
-            }
-            value["lease"]["admitted_at"] = None  # The protocol does not supply actual admission time.
-            value["lease"]["runtime_verified_at"] = lease["activated_at"]
-            value["lease"]["removal_verified_at"] = (
-                lease["last_verified_at"] if value["status"] == "runtime_unblock_verified" else None
+            },
+            "expires_at": expiration,
+            # The broker protocol does not record actual admission time.
+            "admitted_at": None,
+            "runtime_verified_at": lease["activated_at"],
+            "removal_verified_at": (
+                lease["last_verified_at"]
+                if status == "runtime_unblock_verified" and lease["observed_state"] == "absent"
+                else None
+            ),
+        }
+        value["traffic_observations"] = [
+            {**dict(item), "payload": json.loads(item["payload"]), "verification_source": "operator_reported"}
+            for item in db.execute(
+                "SELECT * FROM operator_traffic_observations WHERE action_id=? ORDER BY recorded_at,id",
+                (action_id,),
             )
-            value["traffic_observations"] = [
-                {
-                    **dict(item),
-                    "payload": json.loads(item["payload"]),
-                    "verification_source": "operator_reported",
-                }
-                for item in db.execute(
-                    "SELECT * FROM operator_traffic_observations WHERE action_id=? ORDER BY recorded_at,id",
-                    (value["action_id"],),
-                )
-            ]
+        ]
     return value
 
 
@@ -115,26 +133,55 @@ def confirmation_preview(store, owner, tid, iid, *, db=None):
             return confirmation_preview(store, owner, tid, iid, db=connection)
     authorized(db, owner)
     thread = owned(db, owner, tid, active=True)
+    if not re.fullmatch(r"[a-f0-9]{32}", iid):
+        raise HTTPException(422, "Use the Response Intent ID from the preview with /select")
     row = db.execute(
         """SELECT a.*,c.latest_run_id,c.status AS case_status,c.workflow_status
            FROM assistant_action_intents a JOIN cases c ON c.id=a.case_id
-           WHERE a.id=? AND a.thread_id=?""",
-        (iid, tid),
+           JOIN assistant_threads t ON t.id=a.thread_id
+           WHERE a.id=? AND t.owner=?""",
+        (iid, owner),
     ).fetchone()
+    if not row:
+        # Incidents and runs are already visible to authenticated console operators.
+        # Lease existence is checked only within this operator's existing response scope.
+        other = db.execute(
+            """SELECT 'Incident ID' FROM cases WHERE id=?
+               UNION ALL SELECT 'Investigation Run ID or Proposal ID' FROM runs WHERE id=?
+               UNION ALL SELECT 'Lease ID' FROM managed_block_leases l WHERE l.id=? AND l.approved_by=?
+               LIMIT 1""",
+            (iid, iid, iid, owner),
+        ).fetchone()
+        if other:
+            raise HTTPException(422, f"{other[0]} supplied. Use the Response Intent ID with /select")
+        raise HTTPException(404, "Response intent unavailable or access denied")
+    if row["thread_id"] != tid:
+        raise HTTPException(
+            409, "Response intent belongs to another conversation. Link or switch to it first"
+        )
+    if row["status"] != "prepared":
+        raise HTTPException(409, "Response intent is no longer awaiting confirmation")
+    if row["expires"] <= time.time():
+        raise HTTPException(409, "Response intent has expired")
     if (
-        not row
-        or (thread["incident_id"] and thread["incident_id"] != row["case_id"])
-        or row["status"] != "prepared"
-        or row["expires"] <= time.time()
+        (thread["incident_id"] and thread["incident_id"] != row["case_id"])
         or row["run_id"] != row["latest_run_id"]
         or row["case_status"] != "pending"
         or row["workflow_status"] == "closed"
     ):
-        raise HTTPException(409, "The selected intent is no longer prepared for this conversation")
-    value = preview(row)
-    for field in ("latest_run_id", "case_status", "workflow_status"):
-        del value[field]
-    return value
+        raise HTTPException(409, "Response intent is stale. Review the current investigation")
+    return preview(
+        {
+            key: row[key]
+            for key in row.keys()
+            if key
+            not in {
+                "latest_run_id",
+                "case_status",
+                "workflow_status",
+            }
+        }
+    )
 
 
 def context(db, store, settings, cid, now, *, require_ready=True):
@@ -340,17 +387,17 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
         return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone(), db)
 
 
-def confirm(store, settings, owner, tid, iid, decision, *, expected_mode=None, expected_fingerprint=None):
+def confirm(store, settings, owner, tid, iid, decision, *, expected_mode=None, telegram_binding=None):
     if decision not in {"approve", "reject"}:
         raise HTTPException(422, "Explicit approval or rejection required")
     try:
-        return _confirm(store, settings, owner, tid, iid, decision, expected_mode, expected_fingerprint)
+        return _confirm(store, settings, owner, tid, iid, decision, expected_mode, telegram_binding)
     except HTTPException as exc:
         store.audit(owner, "copilot.confirmation_denied", iid, str(exc.status_code))
         raise
 
 
-def _confirm(store, settings, owner, tid, iid, decision, expected_mode=None, expected_fingerprint=None):
+def _confirm(store, settings, owner, tid, iid, decision, expected_mode, telegram_binding):
     now = time.time()
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -365,8 +412,12 @@ def _confirm(store, settings, owner, tid, iid, decision, expected_mode=None, exp
             row["mode"] != expected_mode or settings.response_mode != expected_mode
         ):
             raise HTTPException(409, "Response execution mode changed")
-        if expected_fingerprint is not None and fingerprint(row) != expected_fingerprint:
-            raise HTTPException(409, "Response preview changed; prepare and review again")
+        if telegram_binding:
+            from .telegram_response import bound_fingerprint
+
+            digest = bound_fingerprint(db, owner, tid, iid, expected_mode, telegram_binding)
+            if digest != fingerprint(row):
+                raise HTTPException(409, "Response preview changed; prepare and review again")
         if thread["incident_id"] and thread["incident_id"] != row["case_id"]:
             raise HTTPException(409, "Conversation investigation changed")
         if row["status"] != "prepared":
@@ -422,13 +473,17 @@ def _confirm(store, settings, owner, tid, iid, decision, expected_mode=None, exp
             ),
         ).lastrowid
         db.execute(
+            "INSERT INTO response_decision_channels VALUES(?,?)",
+            (action_id, "telegram" if telegram_binding else "web"),
+        )
+        db.execute(
             "UPDATE assistant_action_intents SET status=?,action_id=? WHERE id=?", (result, action_id, iid)
         )
         if queued:
-            store.managed.queue(db, case, run, action_id, ip, owner, now, intent=row)
+            lease_id = store.managed.queue(db, case, run, action_id, ip, owner, now, intent=row)
             store.managed.lifecycle_event(
                 db,
-                {"id": iid, "case_id": case["id"], "action_id": action_id, "source_ip": ip},
+                {"id": lease_id, "case_id": case["id"], "action_id": action_id, "source_ip": ip},
                 "response.queued",
                 result,
                 now,

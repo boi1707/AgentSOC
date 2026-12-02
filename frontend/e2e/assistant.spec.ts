@@ -345,6 +345,7 @@ test("chat approval requests a confirmation only for the selected intent", async
       target: "10.100.27.10",
       approval_policy: "manual_analyst",
       status: confirmed === id ? "dry_run" : "prepared",
+      current: true,
       mode: "dry-run",
       expires: Date.now() / 1000 + 300,
       ttl: 3600,
