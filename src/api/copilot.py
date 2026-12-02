@@ -107,6 +107,7 @@ def delete_thread(tid: str, request: Request, actor=Depends(auth.principal)):
         if db.execute("SELECT 1 FROM assistant_action_intents WHERE thread_id=?", (tid,)).fetchone():
             raise HTTPException(409, "Archive conversations that have response audit history")
         db.execute("DELETE FROM assistant_channel_links WHERE thread_id=?", (tid,))
+        db.execute("DELETE FROM telegram_conversation_access WHERE thread_id=?", (tid,))
         db.execute("DELETE FROM assistant_link_tokens WHERE thread_id=?", (tid,))
         db.execute("DELETE FROM assistant_messages WHERE thread_id=?", (tid,))
         db.execute("DELETE FROM assistant_drafts WHERE thread_id=?", (tid,))

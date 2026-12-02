@@ -110,8 +110,9 @@ def test_signed_live_confirmation_queues_existing_worker_once(console, settings,
     with worker.store.connect() as db:
         assert db.execute("SELECT count(*) FROM actions").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM managed_block_leases").fetchone()[0] == 1
-    state["now"] += 1
-    worker.tick_managed()
+    queued = console.get(url).json()["actions"][0]
+    state["now"] = max(state["now"], queued["lease"]["created_at"]) + 1
+    assert worker.tick_managed()
     assert state["calls"].count("create") == 1
     assert console.get(url).json()["actions"][0]["status"] == "runtime_block_verified"
     state["now"] = console.get(url).json()["actions"][0]["lease"]["expires_at"] + 1
@@ -283,9 +284,10 @@ def test_natural_preparation_requires_human_reason_and_never_executes(console, s
 def test_operator_observations_are_scoped_and_never_automated(console, settings, lab):
     _, url, worker, state = lab
     intent = prepare_bot(console, settings)["copilot_action"]
-    console.post(url + "/actions/" + intent["id"], json={"decision": "approve"})
-    state["now"] += 1
-    worker.tick_managed()
+    queued = console.post(url + "/actions/" + intent["id"], json={"decision": "approve"}).json()
+    created_at = queued["lease"]["created_at"]
+    state["now"] = max(state["now"], created_at) + 1
+    assert worker.tick_managed()
     action = console.get(url).json()["actions"][0]
     endpoint = url + "/actions/" + intent["id"] + "/traffic-observations"
     payload = {
@@ -294,7 +296,7 @@ def test_operator_observations_are_scoped_and_never_automated(console, settings,
         "target": intent["target"],
         "destination": "172.22.50.10",
         "baseline": True,
-        "baseline_at": state["now"] - 1,
+        "baseline_at": created_at - 1,
         "provenance": "Manual lab ping record --token do-not-store",
     }
     assert console.post(endpoint, json={**payload, "target": "192.0.2.1"}).status_code == 409

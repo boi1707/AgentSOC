@@ -31,7 +31,7 @@ test("response timing, authoritative countdown and cross-channel refresh", async
   const observations: object[] = [];
   await page.route("**/api/v1/assistant/threads/*", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 2 });
     const body = await response.json();
     await route.fulfill({
       response,

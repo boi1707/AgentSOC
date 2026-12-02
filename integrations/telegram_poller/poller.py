@@ -9,7 +9,13 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from integrations.shuffle.agentsoc_bridge import CALLBACK_PATTERN, callback_request, query_reply
+from integrations.shuffle.agentsoc_bridge import (
+    CALLBACK_PATTERN,
+    callback_request,
+    justification_reply,
+    query_reply,
+)
+from integrations.shuffle.telegram_views import evidence_followups
 
 CONFIG = Path(os.environ.get("BRIDGE_CONFIG", "/etc/agentsoc-telegram/bridge.json"))
 PRODUCTION_OFFSET = Path("/var/lib/agentsoc-telegram/next_offset")
@@ -224,11 +230,15 @@ def response_operations(
                 else (
                     "Preview opened for review."
                     if isinstance(action, dict) and action.get("status") == "prepared"
+                    else "Context opened."
+                    if "incident_workflow" in result or "manual_prompt" in result
                     else "Decision receipt recorded."
                 ),
             )
         )
     operations.append(("sendMessage", body))
+    if supported and "error" not in result:
+        operations.extend(send(chat_id, part) for part in evidence_followups(result))
     if command in READ_LIST_COMMANDS and "error" not in result:
         operations.extend(legacy_controls(chat_id, result))
     return operations
@@ -261,7 +271,12 @@ def process(cfg, update):
         "/ignore",
         "/reject",
     }
-    response_control = cb is not None or command in RESPONSE_COMMANDS
+    read_control = cb is not None and data.startswith(("tw:a:", "tw:e:", "tw:r:", "tw:l:"))
+    response_control = (
+        (cb is not None and not read_control)
+        or command in RESPONSE_COMMANDS
+        or justification_reply(object_value(update.get("message"))) is not None
+    )
     require_dry_run = response_control and (legacy or cfg.get("live_response_enabled") is not True)
     if require_dry_run:
         try:

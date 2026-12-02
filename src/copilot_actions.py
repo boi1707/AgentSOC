@@ -319,7 +319,41 @@ def live_policy_evidence(db, case, run, settings, policy):
     return target, evidence
 
 
-def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justification="", ttl=None):
+def require_unambiguous_source(run, target):
+    snapshot = json.loads(run["evidence"])
+    sources = {row.get("src_ip") for row in snapshot.get("alerts", []) if row.get("kind") == "net"}
+    if sources != {target}:
+        raise HTTPException(409, "Containment requires one unambiguous current network source")
+
+
+def prepare(
+    store,
+    settings,
+    owner,
+    tid,
+    *,
+    cid=None,
+    policy="standard",
+    justification="",
+    ttl=None,
+    expected_run=None,
+    db=None,
+):
+    if db is None:
+        with store.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            return prepare(
+                store,
+                settings,
+                owner,
+                tid,
+                cid=cid,
+                policy=policy,
+                justification=justification,
+                ttl=ttl,
+                expected_run=expected_run,
+                db=connection,
+            )
     if ttl is None:
         ttl = settings.pfsense_block_ttl if settings.response_mode == LIVE_MODE else 86400
     if policy not in {"standard", "manual_analyst"} or not 1 <= ttl <= 86400:
@@ -328,63 +362,63 @@ def prepare(store, settings, owner, tid, *, cid=None, policy="standard", justifi
         raise HTTPException(422, "A human-written justification is required")
     justification = redact(justification.strip(), settings)[:1000]
     now = time.time()
-    with store.connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        authorized(db, owner)
-        thread = owned(db, owner, tid, active=True)
-        cid = cid or thread["incident_id"]
-        if not cid:
-            raise HTTPException(422, "Select an incident before preparing a response")
-        case, run = context(db, store, settings, cid, now)
-        mode = settings.response_mode
-        firewall = store.managed.identity if mode == LIVE_MODE else None
-        ruleset = store.managed.ruleset if mode == LIVE_MODE else None
-        if mode == LIVE_MODE and not 1 < ttl <= settings.pfsense_block_ttl:
-            raise HTTPException(422, "Invalid live containment duration")
-        validate = live_policy_evidence if mode == LIVE_MODE else policy_evidence
-        ip, evidence = validate(db, case, run, settings, policy)
-        db.execute("UPDATE assistant_threads SET incident_id=? WHERE id=?", (cid, tid))
-        existing = db.execute(
-            "SELECT * FROM assistant_action_intents WHERE thread_id=? AND run_id=?", (tid, run["id"])
-        ).fetchone()
-        if existing:
-            if (
-                existing["policy"] != policy
-                or existing["ttl"] != ttl
-                or existing["justification"] != justification
-                or existing["mode"] != mode
-                or existing["firewall_identity"] != firewall
-                or existing["firewall_ruleset"] != ruleset
-            ):
-                raise HTTPException(409, "An intent already exists for this run in the conversation")
-            return preview(existing)
-        iid = uuid4().hex
-        expires = min(now + 900, run["finished"] + settings.proposal_ttl)
-        db.execute(
-            """INSERT INTO assistant_action_intents
-               (id,thread_id,case_id,run_id,target,evidence,judge,policy,justification,created,expires,ttl,status,mode,firewall_identity,firewall_ruleset)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                iid,
-                tid,
-                cid,
-                run["id"],
-                ip,
-                json.dumps(evidence),
-                case["verdict"]["verdict"],
-                policy,
-                justification,
-                now,
-                expires,
-                ttl,
-                "prepared",
-                mode,
-                firewall,
-                ruleset,
-            ),
-        )
-        store.audit(owner, "copilot.prepared", iid, policy, db=db)
-        return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone(), db)
+    authorized(db, owner)
+    thread = owned(db, owner, tid, active=True)
+    cid = cid or thread["incident_id"]
+    if not cid:
+        raise HTTPException(422, "Select an incident before preparing a response")
+    case, run = context(db, store, settings, cid, now)
+    if expected_run is not None and run["id"] != expected_run:
+        raise HTTPException(409, "Investigation changed. Analyze the incident again")
+    mode = settings.response_mode
+    firewall = store.managed.identity if mode == LIVE_MODE else None
+    ruleset = store.managed.ruleset if mode == LIVE_MODE else None
+    if mode == LIVE_MODE and not 1 < ttl <= settings.pfsense_block_ttl:
+        raise HTTPException(422, "Invalid live containment duration")
+    validate = live_policy_evidence if mode == LIVE_MODE else policy_evidence
+    ip, evidence = validate(db, case, run, settings, policy)
+    db.execute("UPDATE assistant_threads SET incident_id=? WHERE id=?", (cid, tid))
+    existing = db.execute(
+        "SELECT * FROM assistant_action_intents WHERE thread_id=? AND run_id=?", (tid, run["id"])
+    ).fetchone()
+    if existing:
+        if (
+            existing["policy"] != policy
+            or existing["ttl"] != ttl
+            or existing["justification"] != justification
+            or existing["mode"] != mode
+            or existing["firewall_identity"] != firewall
+            or existing["firewall_ruleset"] != ruleset
+        ):
+            raise HTTPException(409, "An intent already exists for this run in the conversation")
+        return preview(existing)
+    iid = uuid4().hex
+    expires = min(now + 900, run["finished"] + settings.proposal_ttl)
+    db.execute(
+        """INSERT INTO assistant_action_intents
+           (id,thread_id,case_id,run_id,target,evidence,judge,policy,justification,created,expires,ttl,status,mode,firewall_identity,firewall_ruleset)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            iid,
+            tid,
+            cid,
+            run["id"],
+            ip,
+            json.dumps(evidence),
+            case["verdict"]["verdict"],
+            policy,
+            justification,
+            now,
+            expires,
+            ttl,
+            "prepared",
+            mode,
+            firewall,
+            ruleset,
+        ),
+    )
+    store.audit(owner, "copilot.prepared", iid, policy, db=db)
+    return preview(db.execute("SELECT * FROM assistant_action_intents WHERE id=?", (iid,)).fetchone(), db)
 
 
 def confirm(store, settings, owner, tid, iid, decision, *, expected_mode=None, telegram_binding=None):
@@ -439,6 +473,8 @@ def _confirm(store, settings, owner, tid, iid, decision, expected_mode, telegram
         live = row["mode"] == LIVE_MODE
         validate = live_policy_evidence if live else policy_evidence
         ip, evidence = validate(db, case, run, settings, row["policy"])
+        if telegram_binding:
+            require_unambiguous_source(run, ip)
         if ip != row["target"] or evidence != json.loads(row["evidence"]):
             raise HTTPException(409, "Response intent evidence changed")
         if live and row["ttl"] > settings.pfsense_block_ttl:

@@ -89,20 +89,21 @@ def severity(level):
 def policy_explanation(verdict, eligible, *, vi):
     if verdict != "attack":
         return (
-            "Không đề xuất chặn IP: kết luận điều tra đã lưu không xác lập một cuộc tấn công."
+            "Không đề xuất chặn theo quy trình tiêu chuẩn: kết luận đã lưu chưa xác lập một cuộc tấn công. "
+            "Chính sách chuyên viên được kiểm tra riêng."
             if vi
-            else "Do not propose blocking: the stored investigation does not establish an attack."
+            else "Standard approval requires a stored attack verdict. Manual analyst policy is evaluated separately."
         )
     if eligible:
         return (
-            "Đủ điều kiện theo chính sách máy chủ; chỉ người có quyền mới được duyệt qua quy trình riêng."
+            "Đề xuất tiêu chuẩn đủ điều kiện. Người có thẩm quyền phải phê duyệt riêng."
             if vi
-            else "Eligible under server policy; only an authorized operator can approve via the separate review workflow."
+            else "This standard proposal is eligible. An authorized operator must explicitly approve it."
         )
     return (
-        "Chưa đủ điều kiện chặn theo chính sách máy chủ; xem các lý do và bằng chứng còn thiếu."
+        "Đề xuất tiêu chuẩn chưa đủ điều kiện. Chính sách chuyên viên được kiểm tra riêng."
         if vi
-        else "Not eligible under server policy; inspect the reasons and missing evidence."
+        else "This standard proposal is ineligible. Manual analyst policy is evaluated separately."
     )
 
 
@@ -522,7 +523,7 @@ def evidence_fallback(result, settings):
                 f"Wazuh rule {rule}, level {fact['wazuh_level']} ({fact['severity']}). "
                 f"Kết luận đã lưu: {verdict}; confidence={confidence}, grounded={grounded}. "
                 f"Rationale đã lưu: {rationale}\n"
-                f"Đủ điều kiện chặn: {eligible}. {fact['policy_explanation']}"
+                f"Đề xuất tiêu chuẩn đủ điều kiện: {eligible}. {fact['policy_explanation']}"
             )
             if verdict == "benign" and any(p.upper() == "ICMP" for p in protocols):
                 paragraph += " Lưu lượng ICMP tự nó không chứng minh một cuộc tấn công."
@@ -535,7 +536,7 @@ def evidence_fallback(result, settings):
                 f"Wazuh rule {rule}, level {fact['wazuh_level']} ({fact['severity']}). "
                 f"Stored verdict: {verdict}; confidence={confidence}, grounded={grounded}. "
                 f"Stored rationale: {rationale}\n"
-                f"Blocking eligible: {eligible}. {fact['policy_explanation']}"
+                f"Standard proposal eligible: {eligible}. {fact['policy_explanation']}"
             )
             if verdict == "benign" and any(p.upper() == "ICMP" for p in protocols):
                 paragraph += " ICMP traffic alone does not establish an attack."
@@ -567,7 +568,7 @@ def evidence_fallback(result, settings):
     )
 
 
-def answer(store, settings, question, *, post=None, conversation=()):
+def answer(store, settings, question, *, post=None, conversation=(), evidence_only=False):
     from fastapi import HTTPException
 
     from src.api.v1 import scrub
@@ -749,7 +750,7 @@ def answer(store, settings, question, *, post=None, conversation=()):
             if vi
             else "No matching evidence is available in AgentSOC."
         )
-    if settings.llm_mode == "live" and facts:
+    if settings.llm_mode == "live" and facts and not evidence_only:
         interpret(result, question, settings, post, conversation)
     result["fallback"] = evidence_fallback(result, settings) if result["interpretation"] is None else None
     return result

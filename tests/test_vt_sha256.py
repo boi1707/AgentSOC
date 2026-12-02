@@ -251,4 +251,5 @@ def test_v3_upgrade_preserves_existing_ip_budget_and_historical_records(tmp_path
             7,
             8,
             9,
+            10,
         }

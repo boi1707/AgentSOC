@@ -412,18 +412,18 @@ def related_context(store, settings, cid, owner):
     return items
 
 
-def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
+def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None, evidence_only=False):
     if not question.message.strip():
         raise HTTPException(422, "Question required")
     command = folded(question.message).strip()
-    route, decision = route_message(command)
+    route, decision = ("investigation", None) if evidence_only else route_message(command)
     selected_intent_id = selected_intent_id if decision else None
     body = question.model_dump_json()
     if selected_intent_id:
         body += ":" + selected_intent_id
     digest = hashlib.sha256(body.encode()).hexdigest()
     content = redact(question.message, settings)
-    kind, specified = intent(question.model_copy(update={"incident_id": None}))
+    kind, specified = intent(question if evidence_only else question.model_copy(update={"incident_id": None}))
     now, claim = time.time(), uuid4().hex
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -527,7 +527,10 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
                 for role, field in (("user", "question"), ("assistant", "answer"))
                 if field in exchange
             ]
-            result = compact_answer(answer(store, settings, grounded, conversation=conversation), settings)
+            result = compact_answer(
+                answer(store, settings, grounded, conversation=conversation, evidence_only=evidence_only),
+                settings,
+            )
             if cid and re.search(
                 r"\b(?:related incidents|investigate further|investigate.*more deeply|su co lien quan)\b",
                 command,
@@ -608,14 +611,15 @@ def telegram_thread(store, owner, payload, *, create_new=False, code=None, selec
             if require_link:
                 raise HTTPException(409, "Link or select a conversation with /link or /use first")
             tid = create(db, owner, "Telegram investigation")["id"]
-        db.execute(
-            "INSERT OR REPLACE INTO assistant_channel_links VALUES(?,?,?,?)", (owner, sender, chat, tid)
-        )
-        db.execute(
-            "DELETE FROM assistant_channel_intents WHERE owner=? AND user_id=? AND chat_id=?",
-            (owner, sender, chat),
-        )
+        set_telegram_thread(db, owner, payload, tid)
         return tid
+
+
+def set_telegram_thread(db, owner, payload, tid):
+    key = (owner, payload.user_id, payload.chat_id)
+    db.execute("INSERT OR REPLACE INTO assistant_channel_links VALUES(?,?,?,?)", (*key, tid))
+    db.execute("INSERT OR IGNORE INTO telegram_conversation_access VALUES(?,?,?,?)", (*key, tid))
+    db.execute("DELETE FROM assistant_channel_intents WHERE owner=? AND user_id=? AND chat_id=?", key)
 
 
 def telegram_intent(store, owner, payload, tid):

@@ -27,6 +27,10 @@ WITH records AS (
     LEFT JOIN managed_block_leases l ON l.action_id=i.action_id
     LEFT JOIN response_decision_channels d ON d.action_id=i.action_id
     WHERE t.owner=:owner AND (:cid IS NULL OR i.case_id=:cid)
+      AND (:telegram_user IS NULL OR EXISTS (
+          SELECT 1 FROM telegram_conversation_access g WHERE g.thread_id=t.id AND g.owner=t.owner
+            AND g.user_id=:telegram_user AND g.chat_id=:telegram_chat
+      ))
 
     UNION ALL
     SELECT 'action',NULL,NULL,a.case_id,a.run_id,coalesce(l.proposal_id,a.run_id),
@@ -56,6 +60,10 @@ WITH records AS (
           WHERE i.run_id IS c.latest_run_id AND t.owner=:owner AND t.archived=0
             AND (t.incident_id IS NULL OR t.incident_id=c.id)
             AND i.status='prepared' AND i.expires>:now
+            AND (:telegram_user IS NULL OR EXISTS (
+                SELECT 1 FROM telegram_conversation_access g WHERE g.thread_id=t.id AND g.owner=t.owner
+                  AND g.user_id=:telegram_user AND g.chat_id=:telegram_chat
+            ))
       )
 ), statuses AS (
     SELECT *, CASE
@@ -95,9 +103,28 @@ SEARCH = """
 """
 
 
-def listing(repo, settings, owner, *, cid=None, limit=25, offset=0, filters=None):
+def listing(
+    repo, settings, owner, *, cid=None, limit=25, offset=0, filters=None, telegram_chat=None, db=None
+):
+    if db is None:
+        with repo.connect() as connection:
+            connection.execute("BEGIN")
+            return listing(
+                repo,
+                settings,
+                owner,
+                cid=cid,
+                limit=limit,
+                offset=offset,
+                filters=filters,
+                telegram_chat=telegram_chat,
+                db=connection,
+            )
+    user_id, chat_id = telegram_chat or (None, None)
     params = {
         "owner": owner,
+        "telegram_user": user_id,
+        "telegram_chat": chat_id,
         "cid": cid,
         "ttl": settings.proposal_ttl,
         "mode": (
@@ -127,15 +154,13 @@ def listing(repo, settings, owner, *, cid=None, limit=25, offset=0, filters=None
         if params.get(key) is not None:
             clauses.append(expression)
     query = SCOPED_RECORDS + "SELECT {fields} FROM review WHERE " + " AND ".join(clauses)
-    with repo.connect() as db:
-        db.execute("BEGIN")
-        total = db.execute(query.format(fields="count(*)"), params).fetchone()[0]
-        order = ("current DESC," if cid else "") + "created DESC,case_id,kind,intent_id,action_id DESC"
-        rows = db.execute(
-            query.format(fields="*") + " ORDER BY " + order + " LIMIT :limit OFFSET :offset",
-            params,
-        ).fetchall()
-        items = [project(db, repo, settings, row) for row in rows]
+    total = db.execute(query.format(fields="count(*)"), params).fetchone()[0]
+    order = ("current DESC," if cid else "") + "created DESC,case_id,kind,intent_id,action_id DESC"
+    rows = db.execute(
+        query.format(fields="*") + " ORDER BY " + order + " LIMIT :limit OFFSET :offset",
+        params,
+    ).fetchall()
+    items = [project(db, repo, settings, row) for row in rows]
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
