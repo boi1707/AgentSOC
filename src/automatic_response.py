@@ -208,6 +208,7 @@ def consider(store, db, settings, case, run, now):
             ACTOR,
             now,
             intent={"id": lease_id, "ttl": ttl, "expires": now + ttl},
+            lease_id=lease_id,
         )
         managed.lifecycle_event(
             db,

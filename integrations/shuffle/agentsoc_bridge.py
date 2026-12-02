@@ -11,9 +11,26 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
-CALLBACK_PATTERN = re.compile(r"(?:as:[ai]:[a-f0-9]{32}|ac:[ai]:[a-f0-9]{32}(?::[a-f0-9]{16})?)")
+CALLBACK_PATTERN = re.compile(
+    r"(?:sel:[a-f0-9]{32}|as:[ai]:[a-f0-9]{32}|ac:[ai]:[a-f0-9]{32}(?::[a-f0-9]{16})?"
+    r"|tw:[aeprlsmv]:[a-f0-9]{32}:[a-f0-9]{8}:[a-f0-9]{16})"
+)
+JUSTIFICATION_MARKER = re.compile(r"\nReference (tw:j:[a-f0-9]{32}:[a-f0-9]{8}:[a-f0-9]{16})\Z")
+
+
+def justification_reply(message):
+    reply = message.get("reply_to_message")
+    if not isinstance(reply, dict):
+        return None
+    sender = reply.get("from")
+    if not isinstance(sender, dict) or sender.get("is_bot") is not True:
+        return None
+    original = reply.get("text")
+    marker = JUSTIFICATION_MARKER.search(original) if isinstance(original, str) else None
+    return marker[1] if marker else None
 
 
 def verify_telegram_ingress(headers, webhook_secret):
@@ -59,6 +76,8 @@ def callback_request(
     }
     if button:
         payload.update(callback_data=button["data"], callback_query_id=str(button["id"]))
+    elif reply_context := justification_reply(message):
+        payload["reply_context"] = reply_context
     if expected_response_mode is not None:
         payload["expected_response_mode"] = expected_response_mode
     if dry_run_required:
@@ -199,37 +218,34 @@ class DeliveryLedger:
 
 
 def query_text(result):
+    from integrations.shuffle.telegram_views import action_text, workflow_text
+
     if "error" in result:
         return str(result["error"]["message"])[:3500]
+    if "incident_workflow" in result:
+        return workflow_text(result)[:3500]
+    if "manual_prompt" in result:
+        return result["copilot_text"] + "\nReference " + result["manual_prompt"]
+    if "prepared_intents" in result:
+        rows = result["prepared_intents"]
+        if not rows:
+            return "No selectable prepared responses in this conversation. Use /link or /use to switch conversations."
+        lines = ["Prepared responses in this conversation"]
+        for index, row in enumerate(rows, start=1):
+            deadline = datetime.fromtimestamp(row["expires"], UTC).strftime("%Y-%m-%d %H:%M UTC")
+            lines.append(
+                f"{index}. Incident {row['case_id']} · target {row['target']} · {row['policy']} · {row['mode']}\n"
+                f"Approval deadline {deadline}\n/select {row['id']}"
+            )
+        if result["prepared_more"]:
+            lines.append(f"Next page: /prepared {result['prepared_page'] + 1}")
+        return "\n\n".join(lines)
     if "copilot_text" in result:
         return result["copilot_text"][:3500]
     if result.get("response_kind") in {"conversation", "response"}:
         return result["summary"][:3500]
     if "copilot_action" in result:
-        action = result["copilot_action"]
-        if action["status"] != "prepared":
-            from integrations.shuffle.response_labels import state_label
-
-            return (
-                "AgentSOC ? "
-                + state_label(action["status"], result.get("language", "vi"))
-                + f"\nMode: {action['mode']}\nTechnical details ? Intent: {action['id']} ? Status: {action['status']}"
-                + ("\nIndependent traffic verification: Not recorded" if action["mode"] == "pfsense" else "")
-            )
-        decision = result.get("confirmation_decision")
-        commands = [decision] if decision in {"approve", "reject"} else ["approve", "reject"]
-        suffix = "\n" + "\n".join(f"/confirm {action['id']} {choice}" for choice in commands)
-        details = (
-            f"Intent {action['id']} · {action['approval_policy']} · {action['mode']}\n"
-            f"Incident {action['case_id']} · run {action['run_id']}\n"
-            f"Source: {action['target']} · Verdict: {action['original_judge_verdict']}\n"
-            f"Evidence: {', '.join(action['evidence_ids'])}\n"
-            f"Gaps: {'; '.join(action['evidence_gaps'])}\n"
-            + (f"Firewall: {action['firewall_identity']}\n" if action.get("firewall_identity") else "")
-            + f"Justification: {action['justification']}\n"
-            f"Approval deadline (Unix): {action['expires']} · duration {action['ttl']} seconds\n"
-        )
-        return details[: 3500 - len(suffix)].rstrip() + suffix
+        return action_text(result)[:3500]
     if "status" in result:
         # Final decision is delivered exclusively by the response.completed event workflow.
         return "Decision request recorded. Reference: " + str(result["update_id"])
@@ -281,7 +297,21 @@ def query_text(result):
 
 
 def query_reply(result):
+    from integrations.shuffle.telegram_views import workflow_keyboard
+
     body = {"chat_id": result["chat_id"], "text": query_text(result)}
+    if "manual_prompt" in result:
+        body["reply_markup"] = {"force_reply": True, "input_field_placeholder": "Analyst justification"}
+        return body
+    prepared = result.get("prepared_intents") or []
+    if prepared:
+        body["reply_markup"] = {
+            "inline_keyboard": [
+                [{"text": f"Review response {index}", "callback_data": "sel:" + row["id"]}]
+                for index, row in enumerate(prepared, start=1)
+                if re.fullmatch(r"[a-f0-9]{32}", row["id"])
+            ]
+        }
     action = result.get("copilot_action")
     if action and action["status"] == "prepared" and re.fullmatch(r"[a-f0-9]{32}", action["id"]):
         decision = result.get("confirmation_decision")
@@ -302,4 +332,7 @@ def query_reply(result):
                 ]
             ]
         }
+    extra = workflow_keyboard(result)
+    if extra:
+        body.setdefault("reply_markup", {"inline_keyboard": []})["inline_keyboard"].extend(extra)
     return body

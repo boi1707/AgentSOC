@@ -232,4 +232,18 @@ def _apply(db, *, host_ips=None):
         "CREATE TABLE IF NOT EXISTS pfsense_broker_diagnostics(identity TEXT PRIMARY KEY,reason TEXT,observed_at REAL NOT NULL)"
     )
     db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(8,?)", (time.time(),))
+    db.execute("""CREATE TABLE IF NOT EXISTS response_decision_channels(
+        action_id INTEGER PRIMARY KEY REFERENCES actions(id), channel TEXT NOT NULL CHECK(channel IN ('web','telegram')))""")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS assistant_intents_case ON assistant_action_intents(case_id,created)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS assistant_intents_action ON assistant_action_intents(action_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS actions_case_time ON actions(case_id,ts)")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(9,?)", (time.time(),))
+    db.execute("""CREATE TABLE IF NOT EXISTS telegram_conversation_access(
+        owner TEXT NOT NULL,user_id TEXT NOT NULL,chat_id TEXT NOT NULL,thread_id TEXT NOT NULL,
+        PRIMARY KEY(owner,user_id,chat_id,thread_id))""")
+    db.execute("""INSERT OR IGNORE INTO telegram_conversation_access SELECT owner,user_id,chat_id,thread_id
+        FROM assistant_channel_links""")
+    db.execute("INSERT OR IGNORE INTO schema_migrations VALUES(10,?)", (time.time(),))
     db.commit()

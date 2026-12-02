@@ -204,7 +204,11 @@ def test_copilot_prepare_select_confirmation_and_duplicate_callback(console, set
     sent = poller.process(CONFIG, callback(approve, 7))
     assert poller.process(CONFIG, callback(approve, 7)) == sent
     assert [method for method, _ in sent] == ["answerCallbackQuery", "sendMessage"]
-    assert "dry_run" in sent[-1][1]["text"] and "reply_markup" not in sent[-1][1]
+    assert "dry_run" in sent[-1][1]["text"]
+    controls = [
+        button["callback_data"] for row in sent[-1][1]["reply_markup"]["inline_keyboard"] for button in row
+    ]
+    assert all(data.startswith("tw:") for data in controls)
     with console.app.state.service.store.connect() as db:
         assert db.execute("SELECT count(*) FROM actions").fetchone()[0] == 1
 

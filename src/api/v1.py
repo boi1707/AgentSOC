@@ -1,4 +1,5 @@
 import json
+import math
 import secrets
 import time
 from typing import Literal
@@ -6,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from src import auth, response
+from src import auth, response, response_review
 from src.anon import Anon
 from src.api.schemas import (
     AlertDetail,
@@ -326,8 +327,8 @@ def incidents(
     )
 
 
-@router.get("/incidents/{cid}", dependencies=[Depends(auth.principal)], response_model=IncidentDetail)
-def incident_detail(cid: str, request: Request):
+@router.get("/incidents/{cid}", response_model=IncidentDetail)
+def incident_detail(cid: str, request: Request, actor=Depends(auth.principal)):
     repo = store(request)
     case = repo.get(cid)
     if not case:
@@ -362,8 +363,11 @@ def incident_detail(cid: str, request: Request):
                                ELSE l.expires_at END AS managed_expires_at,
                           l.last_error AS managed_error
                    FROM actions a LEFT JOIN managed_block_leases l ON l.action_id=a.id
-                   WHERE a.case_id=? ORDER BY a.ts DESC,a.id""",
-                (cid,),
+                   WHERE a.case_id=? AND NOT EXISTS (
+                       SELECT 1 FROM assistant_action_intents i JOIN assistant_threads t ON t.id=i.thread_id
+                       WHERE i.action_id=a.id AND t.owner!=?
+                   ) ORDER BY a.ts DESC,a.id""",
+                (cid, actor.username),
             )
         ]
         result["jobs"] = [
@@ -379,6 +383,77 @@ def incident_detail(cid: str, request: Request):
         action["target"] = action["ip"]
         action["evidence"] = json.loads(action["evidence"]) if action["evidence"] else None
     return safe(request, result)
+
+
+@router.get("/incidents/{cid}/responses")
+def incident_responses(
+    cid: str,
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    actor=Depends(auth.principal),
+):
+    repo = store(request)
+    if not repo.get(cid):
+        raise HTTPException(404, "Incident not found")
+    return safe(
+        request,
+        response_review.listing(
+            repo, request.app.state.settings, actor.username, cid=cid, limit=limit, offset=offset
+        ),
+    )
+
+
+@router.get("/responses")
+def responses(
+    request: Request,
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    q: str = Query("", max_length=128),
+    status: Literal[
+        "prepared",
+        "awaiting_approval",
+        "approved",
+        "queued",
+        "active",
+        "expiring",
+        "expired",
+        "removed",
+        "rejected",
+        "failed",
+        "stale",
+    ]
+    | None = None,
+    mode: Literal["live", "dry-run"] | None = None,
+    channel: Literal["web", "telegram"] | None = None,
+    policy: Literal["standard", "manual_analyst"] | None = None,
+    since: float | None = Query(None, ge=0),
+    until: float | None = Query(None, ge=0),
+    actor=Depends(auth.principal),
+):
+    if any(value is not None and not math.isfinite(value) for value in (since, until)):
+        raise HTTPException(422, "Invalid response date range")
+    if since is not None and until is not None and since >= until:
+        raise HTTPException(422, "The end date must follow the start date")
+    return safe(
+        request,
+        response_review.listing(
+            store(request),
+            request.app.state.settings,
+            actor.username,
+            limit=limit,
+            offset=offset,
+            filters={
+                "query": q,
+                "phase": status,
+                "mode_group": mode,
+                "channel": channel,
+                "policy": policy,
+                "since": since,
+                "until": until,
+            },
+        ),
+    )
 
 
 @router.post("/incidents/{cid}/notes", status_code=201)
@@ -497,6 +572,7 @@ def review(cid: str, payload: Review, request: Request, actor=Depends(auth.requi
         payload.run_id,
         actor.username,
         authenticated=True,
+        channel="web",
     )
 
 

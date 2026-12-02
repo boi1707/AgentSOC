@@ -72,15 +72,17 @@ def proposal(store, settings, case, *, run=None, db=None):
     return result
 
 
-def decide(store, settings, cid, decision, run_id, actor, *, authenticated=False):
+def decide(store, settings, cid, decision, run_id, actor, *, authenticated=False, channel=None):
     try:
-        return _decide(store, settings, cid, decision, run_id, actor, authenticated=authenticated)
+        return _decide(
+            store, settings, cid, decision, run_id, actor, authenticated=authenticated, channel=channel
+        )
     except HTTPException as exc:
         store.audit(actor, "response.denied", cid, str(exc.status_code))
         raise
 
 
-def _decide(store, settings, cid, decision, run_id, actor, *, authenticated):
+def _decide(store, settings, cid, decision, run_id, actor, *, authenticated, channel):
     if settings.response_mode == LIVE_MODE or settings.pfsense_live_enabled:
         raise HTTPException(409, "Live response requires an explicit Copilot intent")
     if decision not in {"approve", "reject"}:
@@ -102,6 +104,7 @@ def _decide(store, settings, cid, decision, run_id, actor, *, authenticated):
         expected_run=run_id,
         settings=settings,
         authenticated=authenticated,
+        channel=channel,
     ):
         raise HTTPException(409, "Case is no longer pending")
     if simulation:

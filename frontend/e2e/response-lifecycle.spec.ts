@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { duration } from "../src/ResponseLifecycle";
+import { duration } from "../src/responseLabels";
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -31,7 +31,7 @@ test("response timing, authoritative countdown and cross-channel refresh", async
   const observations: object[] = [];
   await page.route("**/api/v1/assistant/threads/*", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 2 });
     const body = await response.json();
     await route.fulfill({
       response,
@@ -45,6 +45,8 @@ test("response timing, authoritative countdown and cross-channel refresh", async
             target: "10.100.27.10",
             mode: "pfsense",
             status,
+            current: true,
+            destination_scope: "172.22.50.10",
             created: deadline - 900,
             expires: deadline,
             ttl: 60,

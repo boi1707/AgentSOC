@@ -1,11 +1,18 @@
 import { t, useLanguage, LanguageSwitcher } from "./i18n";
 import { AssistantPanel } from "./AssistantPanel";
+import {
+  IncidentResponses,
+  responseKey,
+  useResponses,
+} from "./IncidentResponses";
+import { ResponseLifecycle, lifecycleLabel } from "./ResponseLifecycle";
 import React, {
   useEffect,
   useRef,
   useState,
   createContext,
   useContext,
+  type CSSProperties,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -47,8 +54,9 @@ import {
   Play,
   Layers,
   UserRound,
+  MessagesSquare,
 } from "lucide-react";
-import { api, setCsrf, useData } from "./api";
+import { api, responsesUpdated, setCsrf, useData } from "./api";
 import type {
   Actor,
   Page,
@@ -971,6 +979,8 @@ function IncidentPage() {
     setError("");
     try {
       await api(path, { method, body: JSON.stringify(body) });
+      if (path.endsWith("/response"))
+        window.dispatchEvent(new Event(responsesUpdated));
       query.refresh();
       setNote("");
     } catch (e) {
@@ -1017,6 +1027,12 @@ function IncidentPage() {
                 {t(error)}
               </div>
             )}
+            <IncidentResponses
+              key={d.id}
+              id={d.id}
+              run={d.latest_run_id}
+              canDecide={approver}
+            />
             <div className="investigation-layout">
               <div className="evidence-column">
                 <section className="panel verdict">
@@ -1842,47 +1858,222 @@ function LedgerPage() {
     </>
   );
 }
+const responseStatuses = [
+  ["prepared", "Prepared"],
+  ["awaiting_approval", "Awaiting approval"],
+  ["approved", "Approved"],
+  ["queued", "Queued"],
+  ["active", "Active / runtime verified"],
+  ["expiring", "Expiring"],
+  ["expired", "Expired"],
+  ["removed", "Removed / unblock verified"],
+  ["rejected", "Rejected"],
+  ["failed", "Failed"],
+  ["stale", "Stale investigation"],
+] as const;
+
+const emptyResponseFilters = {
+  q: "",
+  status: "",
+  mode: "",
+  channel: "",
+  policy: "",
+  from: "",
+  to: "",
+};
+
 function ResponsesPage() {
+  const [language] = useLanguage();
+  const actor = useContext(Session)!;
+  const storageKey = "agentsoc-response-filters:" + actor.username;
+  const [filters, setFilters] = useState(() => {
+    try {
+      return {
+        ...emptyResponseFilters,
+        ...JSON.parse(sessionStorage.getItem(storageKey) ?? "{}"),
+      } as typeof emptyResponseFilters;
+    } catch {
+      return emptyResponseFilters;
+    }
+  });
   const [offset, setOffset] = useState(0);
-  const query = useData<Page<Incident>>(
-    "/incidents?status=review&response_status=pending&limit=25&offset=" +
-      offset,
-  );
-  const d = query.data;
+  function update(key: keyof typeof emptyResponseFilters, value: string) {
+    const next = { ...filters, [key]: value };
+    setFilters(next);
+    setOffset(0);
+    sessionStorage.setItem(storageKey, JSON.stringify(next));
+  }
+  const params = new URLSearchParams({ limit: "25", offset: String(offset) });
+  for (const key of ["q", "status", "mode", "channel", "policy"] as const) {
+    if (filters[key].trim()) params.set(key, filters[key].trim());
+  }
+  for (const [key, date] of [
+    ["since", filters.from],
+    ["until", filters.to],
+  ]) {
+    if (!date) continue;
+    const local = new Date(date + "T00:00:00");
+    if (key === "until") local.setDate(local.getDate() + 1);
+    if (Number.isFinite(local.getTime()))
+      params.set(key, String(local.getTime() / 1000));
+  }
+  const query = useResponses("/responses?" + params.toString(), 15000);
+  const data = query.data;
+  const selects = [
+    ["status", "Status", "All statuses", responseStatuses],
+    [
+      "mode",
+      "Response mode",
+      "All modes",
+      [
+        ["live", "Live"],
+        ["dry-run", "Dry-run"],
+      ],
+    ],
+    [
+      "channel",
+      "Approval channel",
+      "All channels",
+      [
+        ["web", "Web"],
+        ["telegram", "Telegram"],
+      ],
+    ],
+    [
+      "policy",
+      "Approval policy",
+      "All policies",
+      [
+        ["standard", "Standard"],
+        ["manual_analyst", "Manual analyst"],
+      ],
+    ],
+  ] as const;
   return (
     <>
       <PageTitle
         eyebrow={t("HUMAN IN THE LOOP")}
         title={t("Response review")}
-        description={t(
-          "Review evidence and policy eligibility before deciding. No automatic execution.",
-        )}
+        description={t("Review response intents, decisions and lease history.")}
+      />
+      <section
+        className="panel response-search-panel"
+        aria-label={t("Search and filter responses")}
       >
-        <span className="tag">
-          <ShieldCheck size={14} />
-          {t("Human approval required")}
-        </span>
-      </PageTitle>
-      <section className="panel">
-        <div className="panel-heading">
-          <h2>{t("Review queue")}</h2>
-          <Link to="/console/incidents" className="text-link">
-            {t("Full paginated queue")}
-            <ArrowUpRight size={14} />
-          </Link>
+        <div className="response-content">
+          <label className="response-search">
+            {t("Search responses")}
+            <input
+              type="search"
+              maxLength={128}
+              value={filters.q}
+              placeholder={t("Search by ID, IP address or Wazuh rule")}
+              onChange={(event) => update("q", event.target.value)}
+            />
+          </label>
+          <div className="response-filters">
+            {selects.map(([key, label, all, options]) => (
+              <label key={key}>
+                {t(label)}
+                <select
+                  aria-label={t(label)}
+                  value={filters[key]}
+                  onChange={(event) => update(key, event.target.value)}
+                >
+                  <option value="">{t(all)}</option>
+                  {options.map(([value, name]) => (
+                    <option key={value} value={value}>
+                      {t(name)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <label>
+              {t("Recorded from")}
+              <input
+                type="date"
+                value={filters.from}
+                onChange={(event) => update("from", event.target.value)}
+              />
+            </label>
+            <label>
+              {t("Recorded through")}
+              <input
+                type="date"
+                value={filters.to}
+                onChange={(event) => update("to", event.target.value)}
+              />
+            </label>
+          </div>
         </div>
-        <State
-          loading={!d && query.loading}
-          error={!d ? query.error : undefined}
-          empty={d?.total === 0}
-        >
-          {d && (
-            <>
-              <IncidentTable items={d.items} />
-              <Pager total={d.total} offset={offset} change={setOffset} />
-            </>
+      </section>
+      <section className="panel" aria-label={t("Response results")}>
+        <div className="panel-heading">
+          <h2>{t("Response results")}</h2>
+          {data && (
+            <span>
+              {data.total} {t("records")}
+            </span>
           )}
-        </State>
+        </div>
+        <div className="response-content">
+          {query.loading && !data && (
+            <p role="status">{t("Loading responses…")}</p>
+          )}
+          {query.error && (
+            <div role="alert" className="notice warn">
+              {query.error}{" "}
+              <button type="button" onClick={query.refresh}>
+                {t("Retry")}
+              </button>
+            </div>
+          )}
+          {data?.total === 0 && (
+            <p className="empty">
+              {t("No responses match your search and filters.")}
+            </p>
+          )}
+          {data?.items.map((item) => (
+            <article className="response-result" key={responseKey(item)}>
+              <div className="response-result-title">
+                <Link
+                  to={"/console/incidents/" + encodeURIComponent(item.case_id)}
+                >
+                  <code>{item.case_id}</code>
+                </Link>
+                <span className="tag">
+                  {t(
+                    responseStatuses.find(
+                      ([value]) => value === item.phase,
+                    )?.[1] ?? item.phase,
+                  )}
+                </span>
+              </div>
+              <p className="small muted">
+                {item.target ?? t("Target unavailable")} · {t(item.mode)} ·{" "}
+                {t(item.approval_policy)} · {stamp(item.created)}
+              </p>
+              <details className="response-disclosure">
+                <summary>
+                  {lifecycleLabel(item.status, language)} ·{" "}
+                  {t("Response details")}
+                </summary>
+                <ResponseLifecycle
+                  item={{ ...item, id: item.intent_id }}
+                  language={language}
+                  telegram={
+                    item.current && ["admin", "approver"].includes(actor.role)
+                  }
+                  thread={item.thread_id ?? undefined}
+                />
+              </details>
+            </article>
+          ))}
+          {data && data.total > 0 && (
+            <Pager total={data.total} offset={offset} change={setOffset} />
+          )}
+        </div>
       </section>
     </>
   );
@@ -2198,12 +2389,40 @@ const navigation = [
 function Shell({ actor, logout }: { actor: Actor; logout: () => void }) {
   const location = useLocation();
   const query = useData<Health>("/system");
+  const layoutKey = "agentsoc-assistant-layout:" + actor.username;
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [expanded, setExpanded] = useState(
+    () => localStorage.getItem(layoutKey) === "expanded",
+  );
+  const [assistantWidth, setAssistantWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(layoutKey + ":width"));
+    return saved >= 30 && saved <= 65 ? saved : 48;
+  });
+  const workspace = useRef<HTMLDivElement>(null);
+  const assistantEntry = useRef<HTMLButtonElement>(null);
+  function closeAssistant() {
+    setAssistantOpen(false);
+    requestAnimationFrame(() =>
+      assistantEntry.current?.focus({ preventScroll: true }),
+    );
+  }
+  function resize(width: number) {
+    const next = Math.max(30, Math.min(65, Math.round(width)));
+    setAssistantWidth(next);
+    localStorage.setItem(layoutKey + ":width", String(next));
+  }
+  function toggleExpanded() {
+    setExpanded(!expanded);
+    localStorage.setItem(layoutKey, expanded ? "docked" : "expanded");
+  }
   const current =
     navigation.find((n) => n[1] === location.pathname)?.[0] ??
     "Investigation workspace";
   return (
     <Session.Provider value={actor}>
-      <div className="shell">
+      <div
+        className={`shell${assistantOpen ? " assistant-open" : ""}${assistantOpen && expanded ? " assistant-expanded" : ""}`}
+      >
         <aside className="sidebar">
           <Link
             to="/console"
@@ -2287,6 +2506,19 @@ function Shell({ actor, logout }: { actor: Actor; logout: () => void }) {
               <span className="top-divider" />
               <span className="small muted">{t("AgentSOC / v0.2")}</span>
             </div>
+            {!assistantOpen && (
+              <button
+                ref={assistantEntry}
+                className="assistant-entry primary"
+                aria-controls="assistant-workspace"
+                aria-expanded={false}
+                type="button"
+                onClick={() => setAssistantOpen(true)}
+              >
+                <MessagesSquare size={16} />
+                <span>{t("AI Assistant")}</span>
+              </button>
+            )}
             <button
               className="mobile-logout"
               aria-label={t("Sign out")}
@@ -2295,40 +2527,94 @@ function Shell({ actor, logout }: { actor: Actor; logout: () => void }) {
               <LogOut size={16} />
             </button>
           </header>
-          <main>
-            <Routes>
-              <Route path="/console" element={<OverviewPage />} />
-              <Route path="/console/alerts" element={<AlertsPage />} />
-              <Route path="/console/alerts/:id" element={<AlertPage />} />
-              <Route path="/console/incidents" element={<IncidentsPage />} />
-              <Route path="/console/incidents/:id" element={<IncidentPage />} />
-              <Route path="/console/ledger" element={<LedgerPage />} />
-              <Route path="/console/responses" element={<ResponsesPage />} />
-              <Route path="/console/system" element={<SystemPage />} />
-              <Route path="/console/audit" element={<AuditPage />} />
-              <Route
-                path="*"
-                element={
-                  <div className="empty">
-                    <h1>{t("Page not found")}</h1>
-                    <Link to="/console">{t("Return to overview")}</Link>
-                  </div>
-                }
+          <div
+            className="console-workspace"
+            ref={workspace}
+            style={
+              { "--assistant-width": `${assistantWidth}%` } as CSSProperties
+            }
+          >
+            <main className="workspace-main">
+              <Routes>
+                <Route path="/console" element={<OverviewPage />} />
+                <Route path="/console/alerts" element={<AlertsPage />} />
+                <Route path="/console/alerts/:id" element={<AlertPage />} />
+                <Route path="/console/incidents" element={<IncidentsPage />} />
+                <Route
+                  path="/console/incidents/:id"
+                  element={<IncidentPage />}
+                />
+                <Route path="/console/ledger" element={<LedgerPage />} />
+                <Route path="/console/responses" element={<ResponsesPage />} />
+                <Route path="/console/system" element={<SystemPage />} />
+                <Route path="/console/audit" element={<AuditPage />} />
+                <Route
+                  path="*"
+                  element={
+                    <div className="empty">
+                      <h1>{t("Page not found")}</h1>
+                      <Link to="/console">{t("Return to overview")}</Link>
+                    </div>
+                  }
+                />
+              </Routes>
+              <footer>
+                {t("AgentSOC · Evidence before action")}
+                <span>
+                  {t("All timestamps displayed in your local timezone")}
+                </span>
+              </footer>
+            </main>
+            {assistantOpen && !expanded && (
+              <div
+                className="assistant-divider"
+                role="separator"
+                aria-label={t("Resize Assistant")}
+                aria-orientation="vertical"
+                aria-valuemin={30}
+                aria-valuemax={65}
+                aria-valuenow={assistantWidth}
+                tabIndex={0}
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                  const bounds = workspace.current?.getBoundingClientRect();
+                  if (
+                    bounds &&
+                    event.currentTarget.hasPointerCapture(event.pointerId)
+                  ) {
+                    resize(
+                      ((bounds.right - event.clientX) / bounds.width) * 100,
+                    );
+                  }
+                }}
+                onKeyDown={(event) => {
+                  const widths: Record<string, number> = {
+                    ArrowLeft: assistantWidth + 2,
+                    ArrowRight: assistantWidth - 2,
+                    Home: 30,
+                    End: 65,
+                  };
+                  if (event.key in widths) {
+                    event.preventDefault();
+                    resize(widths[event.key]);
+                  }
+                }}
               />
-            </Routes>
-            <footer>
-              {t("AgentSOC · Evidence before action")}
-              <span>
-                {t("All timestamps displayed in your local timezone")}
-              </span>
-            </footer>
-          </main>
+            )}
+            <AssistantPanel
+              key={actor.username}
+              username={actor.username}
+              role={actor.role}
+              open={assistantOpen}
+              expanded={expanded}
+              onExpand={toggleExpanded}
+              onClose={closeAssistant}
+            />
+          </div>
         </div>
-        <AssistantPanel
-          key={actor.username}
-          username={actor.username}
-          role={actor.role}
-        />
       </div>
     </Session.Provider>
   );

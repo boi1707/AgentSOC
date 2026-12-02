@@ -271,10 +271,29 @@ def history(store, owner, tid, limit=50, before=None):
             (tid, before if before is not None else 2**63 - 1, limit + 1),
         ).fetchall()
         actions = db.execute(
-            "SELECT * FROM assistant_action_intents WHERE thread_id=? ORDER BY created DESC LIMIT 20",
+            """SELECT a.*,c.latest_run_id,c.status AS case_status,c.workflow_status
+               FROM assistant_action_intents a JOIN cases c ON c.id=a.case_id
+               WHERE a.thread_id=? ORDER BY a.created DESC,a.id""",
             (tid,),
         ).fetchall()
-        prepared_actions = [preview(row, db) for row in actions]
+        prepared_actions = []
+        for row in actions:
+            data = dict(row)
+            current_run = data.pop("latest_run_id")
+            case_status = data.pop("case_status")
+            workflow_status = data.pop("workflow_status")
+            item = preview(data, db)
+            item["current"] = (
+                not thread["archived"]
+                and row["run_id"] == current_run
+                and thread["incident_id"] == row["case_id"]
+                and (
+                    row["status"] != "prepared" or (case_status == "pending" and workflow_status != "closed")
+                )
+            )
+            if item["status"] == "prepared" and not item["current"]:
+                item["status"] = "stale"
+            prepared_actions.append(item)
         draft = db.execute(
             "SELECT content,revision FROM assistant_drafts WHERE thread_id=?", (tid,)
         ).fetchone()
@@ -393,18 +412,18 @@ def related_context(store, settings, cid, owner):
     return items
 
 
-def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
+def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None, evidence_only=False):
     if not question.message.strip():
         raise HTTPException(422, "Question required")
     command = folded(question.message).strip()
-    route, decision = route_message(command)
+    route, decision = ("investigation", None) if evidence_only else route_message(command)
     selected_intent_id = selected_intent_id if decision else None
     body = question.model_dump_json()
     if selected_intent_id:
         body += ":" + selected_intent_id
     digest = hashlib.sha256(body.encode()).hexdigest()
     content = redact(question.message, settings)
-    kind, specified = intent(question.model_copy(update={"incident_id": None}))
+    kind, specified = intent(question if evidence_only else question.model_copy(update={"incident_id": None}))
     now, claim = time.time(), uuid4().hex
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -508,7 +527,10 @@ def ask(store, settings, owner, tid, key, question, *, selected_intent_id=None):
                 for role, field in (("user", "question"), ("assistant", "answer"))
                 if field in exchange
             ]
-            result = compact_answer(answer(store, settings, grounded, conversation=conversation), settings)
+            result = compact_answer(
+                answer(store, settings, grounded, conversation=conversation, evidence_only=evidence_only),
+                settings,
+            )
             if cid and re.search(
                 r"\b(?:related incidents|investigate further|investigate.*more deeply|su co lien quan)\b",
                 command,
@@ -558,7 +580,7 @@ def issue_link(store, owner, tid):
     return token
 
 
-def telegram_thread(store, owner, payload, *, create_new=False, code=None, select=None):
+def telegram_thread(store, owner, payload, *, create_new=False, code=None, select=None, require_link=False):
     chat, sender = payload.chat_id, payload.user_id
     # A signed private Telegram chat has the same chat and sender IDs. Group messages are public.
     if chat != sender:
@@ -586,35 +608,24 @@ def telegram_thread(store, owner, payload, *, create_new=False, code=None, selec
             ).fetchone()
             if link and not create_new:
                 return link["thread_id"]
+            if require_link:
+                raise HTTPException(409, "Link or select a conversation with /link or /use first")
             tid = create(db, owner, "Telegram investigation")["id"]
-        db.execute(
-            "INSERT OR REPLACE INTO assistant_channel_links VALUES(?,?,?,?)", (owner, sender, chat, tid)
-        )
-        db.execute(
-            "DELETE FROM assistant_channel_intents WHERE owner=? AND user_id=? AND chat_id=?",
-            (owner, sender, chat),
-        )
+        set_telegram_thread(db, owner, payload, tid)
         return tid
 
 
-def telegram_intent(store, owner, payload, tid, selection=None):
-    from .copilot_actions import confirmation_preview
+def set_telegram_thread(db, owner, payload, tid):
+    key = (owner, payload.user_id, payload.chat_id)
+    db.execute("INSERT OR REPLACE INTO assistant_channel_links VALUES(?,?,?,?)", (*key, tid))
+    db.execute("INSERT OR IGNORE INTO telegram_conversation_access VALUES(?,?,?,?)", (*key, tid))
+    db.execute("DELETE FROM assistant_channel_intents WHERE owner=? AND user_id=? AND chat_id=?", key)
 
-    key = (owner, payload.user_id, payload.chat_id, tid)
+
+def telegram_intent(store, owner, payload, tid):
     with store.connect() as db:
-        if selection:
-            db.execute("BEGIN IMMEDIATE")
-            if not db.execute(
-                "SELECT 1 FROM assistant_channel_links WHERE owner=? AND user_id=? AND chat_id=? AND thread_id=?",
-                key,
-            ).fetchone():
-                raise HTTPException(409, "Telegram conversation selection changed")
-            confirmation_preview(store, owner, tid, selection, db=db)
-            db.execute(
-                "INSERT OR REPLACE INTO assistant_channel_intents VALUES(?,?,?,?,?)", (*key, selection)
-            )
         row = db.execute(
             "SELECT intent_id FROM assistant_channel_intents WHERE owner=? AND user_id=? AND chat_id=? AND thread_id=?",
-            key,
+            (owner, payload.user_id, payload.chat_id, tid),
         ).fetchone()
         return row["intent_id"] if row else None

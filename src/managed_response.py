@@ -240,7 +240,8 @@ class ManagedResponse:
             return False
         return ip == lease["source_ip"]
 
-    def queue(self, db, case, run, action_id, ip, actor, now, *, intent=None):
+    def queue(self, db, case, run, action_id, ip, actor, now, *, intent=None, lease_id=None):
+        lease_id = lease_id or uuid.uuid4().hex
         activation_deadline = min(now + 300, run["finished"] + self.settings.proposal_ttl)
         if intent:
             activation_deadline = int(min(activation_deadline, now + intent["ttl"], intent["expires"]))
@@ -250,7 +251,7 @@ class ManagedResponse:
                   approved_by,created_at,desired_state,next_retry_at,activation_deadline,block_ttl_seconds
                ) VALUES(?,?,?,?,?,?,?,?,?,?,'present',?,?,?)""",
             (
-                intent["id"] if intent else uuid.uuid4().hex,
+                lease_id,
                 intent["id"] if intent else run["id"],
                 run["id"],
                 case["id"],
@@ -265,6 +266,8 @@ class ManagedResponse:
                 intent["ttl"] if intent else self.settings.pfsense_block_ttl,
             ),
         )
+
+        return lease_id
 
     def tick(self):
         """Process one response independently of potentially long analysis cycles."""

@@ -223,7 +223,7 @@ def test_copilot_managed_worker_round_trip_with_real_php_protocol(
         assert queued["status"] == "pending_execution" and not queued["blocked"]
         assert web.post(url + "/actions/" + aid, json={"decision": "approve"}).json() == queued
         assert not table.exists()
-        now += 1
+        now = max(now, queued["lease"]["created_at"]) + 1
         assert running.tick_managed() and table.exists()
         if channel == "telegram":
             assert web.get(url).json()["actions"][0]["status"] == "action_unknown"

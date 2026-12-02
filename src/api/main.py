@@ -350,7 +350,7 @@ def create_app(settings=None, *, worker=None, managed_transport=None, managed_cl
         case = store.get(cid)
         if not case:
             raise HTTPException(404)
-        result = decide(store, config, cid, action, case["latest_run_id"], "legacy-reviewer")
+        result = decide(store, config, cid, action, case["latest_run_id"], "legacy-reviewer", channel="web")
         return {"id": cid, **result}
 
     from pathlib import Path

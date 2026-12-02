@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export class ApiError extends Error {
   constructor(
@@ -8,6 +8,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export const responsesUpdated = "agentsoc:responses-updated";
 let csrf = "";
 export function setCsrf(value: string) {
   csrf = value;
@@ -38,8 +39,9 @@ export async function api<T>(
   }
   return body as T;
 }
-export function useData<T>(path: string) {
-  const [data, setData] = useState<T>();
+export function useData<T>(path: string, interval = 15000) {
+  const [result, setResult] = useState<{ path: string; data?: T }>();
+  const [errorPath, setErrorPath] = useState(path);
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState<number>();
@@ -47,14 +49,19 @@ export function useData<T>(path: string) {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setError(undefined);
     api<T>(path, { signal: controller.signal })
       .then((value) => {
-        setData(value);
+        if (controller.signal.aborted) return;
+        setResult({ path, data: value });
         setError(undefined);
         setUpdated(Date.now());
       })
       .catch((e: unknown) => {
-        if (e instanceof Error && e.name !== "AbortError") setError(e.message);
+        if (!controller.signal.aborted && e instanceof Error) {
+          setErrorPath(path);
+          setError(e.message);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
@@ -62,14 +69,15 @@ export function useData<T>(path: string) {
     return () => controller.abort();
   }, [path, version]);
   useEffect(() => {
-    const timer = setInterval(() => setVersion((v) => v + 1), 15000);
+    const timer = setInterval(() => setVersion((v) => v + 1), interval);
     return () => clearInterval(timer);
-  }, []);
+  }, [interval]);
+  const refresh = useCallback(() => setVersion((v) => v + 1), []);
   return {
-    data,
-    error,
-    loading,
+    data: result?.path === path ? result.data : undefined,
+    error: errorPath === path ? error : undefined,
+    loading: result?.path !== path && errorPath !== path ? true : loading,
     updated,
-    refresh: () => setVersion((v) => v + 1),
+    refresh,
   };
 }

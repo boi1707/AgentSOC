@@ -2,6 +2,10 @@
 
 This service forwards private-chat Telegram updates to the signed AgentSOC Copilot endpoint. The Notification Gateway remains responsible for proactive lifecycle notifications and its own two-recipient delivery ledger. Updating the AgentSOC Docker image does not update either external service.
 
+## Telegram investigation and human review
+
+Use /analyze with the incident ID or ask to analyze the latest incident. The bot shows policy eligibility and opens an existing valid preview or offers the preparation menu. For manual analyst policy, reply to the bot’s justification prompt. Use Approve or Reject after reviewing the preview, then Refresh status or View response lifecycle to follow the same response seen on Web. /select and /confirm remain available as advanced commands. [Workflow and isolated staging procedure](../../docs/RESPONSE_WORKSPACE_UX.md)
+
 ## Source lineage
 
 The historical poller was reconstructed locally from `AgentSOC_Telegram_Bridge.zip` and the reviewed patch in `AgentSOC_Telegram_AI_cb87_v2.zip`. The historical installer selects the shared bridge from Git revision `2a2c1f9f9360f841ec8ad76d5bf0427e507e9402`, blob `1ba73c74ea05a4d3a5c282ccded2e1baceab1cc7`. These sources reproduce the reported legacy command list, `as:` validation and incident-style natural-language renderer. The exact currently installed VPS files have not been independently compared. Keep their checksums and sanitized source copies for staging comparison. The old installers are excluded.
