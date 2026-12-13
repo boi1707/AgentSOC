@@ -4,6 +4,7 @@
 <p align="center">
   <a href="#quick-start">Chạy local</a> ·
   <a href="#demo">Demo</a> ·
+  <a href="#capstone1-demos">Live demos</a> ·
   <a href="#integrations">Tích hợp SOC</a> ·
   <a href="docs/ARCHITECTURE.md">Kiến trúc</a> ·
   <a href="docs/ASSISTANT_GROUNDING_FIX.md">Assistant và kiểm thử</a>
@@ -15,6 +16,84 @@ FastAPI và worker riêng, dùng SQLite; không mang một hệ microservices n�
 
 Mặc định **không seed dữ liệu**, `LLM_MODE=mock`, `RESPONSE_MODE=dry-run`. Mock được gắn nhãn,
 không phải đánh giá an ninh thật. Không tự tải model, sửa Wazuh/VPN/firewall hay triển khai VPS.
+
+<a id="capstone1-demos"></a>
+
+## Capstone 1 — Live Demonstrations
+
+**Evidence before action.** Three selected laboratory demonstrations of AgentSOC, an
+LLM-assisted pipeline for security incident analysis and response, by **C1NE.05**
+for **Capstone Project 1, Duy Tan University**.
+
+AgentSOC complements Wazuh. Its LLM assessments reflect available evidence and may
+remain uncertain. Every firewall response requires explicit human authorization
+and server-side policy validation; a pfSense lease bounds temporary containment.
+
+### DEMO 01 — Web-Approved Containment
+
+[![DEMO 01: Web approval and verified lease removal](docs/demos/demo-01.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4)
+
+Firewall log detection and Wazuh alert processing lead to an AgentSOC investigation,
+explicit approval through the Web interface, temporary pfSense containment, and
+automatic recovery after lease expiry.
+
+- **Capabilities:** evidence-grounded investigation, manual analyst review,
+  authorized containment, lease tracking and runtime removal verification.
+- **Observed outcome:** the traffic terminal changes from connected to failed and
+  back to connected; the console later reports **Runtime removal verified** and
+  runtime table membership **absent**. The shown lease is one minute. The separate
+  terminal probe supplies traffic evidence; the console does not claim an automated
+  independent traffic check.
+- **Watch / download:** [DEMO-01-Web-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4).
+
+### DEMO 02 — Telegram-Approved Containment
+
+[![DEMO 02: Telegram approval for temporary containment](docs/demos/demo-02.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4)
+
+Snort network activity detection is processed through Wazuh and AgentSOC. A human
+operator reviews the evidence and explicitly approves temporary firewall enforcement
+through Telegram, followed by verified traffic recovery.
+
+- **Capabilities:** network evidence correlation, shared Web/Telegram investigation,
+  remote human approval, temporary pfSense enforcement and expiry recovery.
+- **Observed outcome:** Snort rule **100102** records an RDP connection attempt;
+  the subsequent TCP/3389 probe shows a run of failed connections and then sustained
+  successful connections. The recording reports 15 consecutive failures and 21
+  successes after recovery. RDP connection activity alone is **not confirmation of
+  brute force or lateral movement**.
+- **Watch / download:** [DEMO-02-Telegram-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4).
+
+### DEMO 03 — Evidence-Driven Endpoint Investigation
+
+[![DEMO 03: evidence-grounded endpoint review](docs/demos/demo-03.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4)
+
+Windows PowerShell EncodedCommand activity produces Sysmon telemetry and Wazuh
+alerts. AgentSOC investigates the available evidence and safely handles uncertainty
+without an unauthorized firewall block.
+
+- **Capabilities:** host evidence investigation, evidence citations, cautious LLM
+  assessment, Web/Telegram review and response safety verification.
+- **Observed outcome:** the earlier GUI case concerns a PowerShell script-policy
+  file alert; the later terminal verification examines a **distinct rerun** with
+  Wazuh rule **92057** for a PowerShell process executing an encoded command. Its
+  final result shows `INVESTIGATION_FINISHED: YES`, `CASE_FIREWALL_LEASES: 0` and
+  `UNAUTHORIZED_FIREWALL_RESPONSE: NONE`. These views must not be treated as the
+  same incident. Suspicious PowerShell behavior does **not** establish real malware
+  execution or a confirmed compromise.
+- **Watch / download:** [DEMO-03-Endpoint-Investigation.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4).
+
+[Download all three demos (ZIP)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/AgentSOC-Capstone1-Demos.zip) · [GitHub Release](https://github.com/boi1707/AgentSOC/releases/tag/capstone1-demos) ·
+[Evidence timestamps and publication notes](docs/demos/README.md)
+
+The three selected laboratory demonstration objectives were achieved. These
+recordings do not establish completion of extended acceptance scenarios or
+statistical benchmarks, enterprise readiness, guaranteed AI accuracy, or measured
+performance improvements. The existing local mock/dry-run setup remains a separate
+workflow from these recorded laboratory sessions.
+
+Publication copies conceal linking credentials and unrelated private information.
+Thumbnails use actual recording frames. GitHub may download an MP4 instead of
+playing it inline; use the explicit download links above.
 
 ## Giao diện
 
