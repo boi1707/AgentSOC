@@ -549,6 +549,8 @@ automatic recovery after lease expiry.
   independent traffic check.
 - **Full-quality download:** [DEMO-01-Web-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4).
 
+</details>
+
 <details>
 <summary><strong>DEMO 02 — Telegram-Approved Containment</strong></summary>
 
@@ -566,6 +568,8 @@ through Telegram, followed by verified traffic recovery.
   successes after recovery. RDP connection activity alone is **not confirmation of
   brute force or lateral movement**.
 - **Full-quality download:** [DEMO-02-Telegram-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4).
+
+</details>
 
 <details>
 <summary><strong>DEMO 03 — Evidence-Driven Endpoint Investigation</strong></summary>
@@ -586,10 +590,6 @@ without an unauthorized firewall block.
   same incident. Suspicious PowerShell behavior does **not** establish real malware
   execution or a confirmed compromise.
 - **Full-quality download:** [DEMO-03-Endpoint-Investigation.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4).
-
-</details>
-
-</details>
 
 </details>
 
