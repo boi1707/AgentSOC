@@ -57,5 +57,70 @@ Only previously sanitized release MP4s are eligible inputs. Their SHA-256 digest
 must match the release assets before upload. The release and combined archive
 remain unchanged; no MP4 or ZIP is committed to Git.
 
-Attachment URLs, accepted sizes and browser results will be recorded here after
-the supported uploads and actual playback checks complete.
+## Accepted attachments and media verification
+
+The supported `gh pr create --attach` upload to PR #28 accepted all three complete
+sanitized recordings, including the largest at **17,774,017 bytes**, without
+transcoding or reducing terminal/subtitle resolution. This verifies the applicable
+repository/uploader route accepts these files above the documented Free-plan
+10 MB limit. It is consistent with GitHub's documented paid-plan eligibility;
+the owner's private billing plan/name was not exposed by the public API and is
+not independently asserted here. No compression to a guessed limit was needed.
+
+| Recording | Actual attachment URL | Bytes | Browser media duration |
+| --- | --- | --- | --- |
+| DEMO 01 | <https://github.com/user-attachments/assets/a8bf7dc3-b098-40f9-8302-28e90ef4f489> | 15,903,903 | 294.011 seconds |
+| DEMO 02 | <https://github.com/user-attachments/assets/17cdd0f4-ab1a-4cfe-9bff-48f8fc06a8fd> | 17,774,017 | 251.844 seconds |
+| DEMO 03 | <https://github.com/user-attachments/assets/1e6b225b-9a40-41b7-9ad7-c2659f5ff8eb> | 17,477,111 | 257.463 seconds |
+
+Each attachment was downloaded anonymously with HTTP 200 and `video/mp4`, without
+an attachment content-disposition header. SHA-256 digests match the existing
+sanitized release assets exactly; the digests are recorded in the
+[publication manifest](README.md). Only those sanitized inputs were uploaded.
+All are 1920×1080, 30 fps, H.264, AAC, yuv420p and MP4 faststart, verified on the
+downloaded attachment copies. Small differences between browser media duration
+and frame-count duration reflect track timing, not an edit or a shortened video.
+
+The README uses standalone attachment URLs separated by blank lines within three
+independent collapsible demonstration sections. Individual release MP4 links, the
+combined ZIP and the existing release remain available as downloads.
+
+## Rendered README and browser validation
+
+Tested the actual GitHub-rendered
+[branch README](https://github.com/boi1707/AgentSOC/blob/docs/readme-architecture-video-playback/README.md),
+not a local Markdown approximation. Browser: **Microsoft Edge 159.0.4402.55**,
+headless, with fresh signed-out contexts and no authenticated session cookie.
+Desktop viewport: **1440×1000**. Mobile viewport: **390×844**; this is viewport
+testing in Edge, not a physical mobile device or a Safari/Firefox test.
+
+| Browser check | Desktop | Mobile viewport |
+| --- | --- | --- |
+| DEMO 01: native Play click, advancing time and decoded 1080p frames | PASS | PASS |
+| DEMO 02: native Play click, advancing time and decoded 1080p frames | PASS | PASS |
+| DEMO 03: native Play click, advancing time and decoded 1080p frames | PASS | PASS |
+| Seek to midpoint and near end; reach `ended` for all three | PASS | PASS |
+| Browser download events while using Play | 0 | 0 |
+| All eight top navigation links resolve and update the expected anchor | PASS | PASS |
+| Architecture, topology and workflow appear before demonstrations | PASS | PASS |
+| Three Mermaid diagrams render as SVG in GitHub's diagram frames | PASS | PASS |
+| Original architecture SVG and all three existing screenshots load | PASS | PASS |
+
+The project banner and twelve content sections follow the requested hierarchy.
+Each demo is an independent disclosure; opening one does not require opening
+another. The original README Mermaid definition and all original non-Mermaid
+command blocks are preserved. The three screenshots and historical topology SVG
+are unchanged. The SVG's SSH/nftables labels are explicitly identified as the
+earlier topology rather than presented as the current pfSense path.
+
+Markdownlint passes with the README's existing HTML elements permitted and bare
+URLs permitted for GitHub's required standalone video syntax. Relative links,
+heading order, command-block preservation and whitespace checks pass. This is a
+documentation change; application tests were not rerun to claim new backend or
+firewall acceptance. Repository CI is reported separately on the pull request.
+
+GitHub's native players remain subject to browser codec/network support. The
+full-quality release downloads provide an explicit fallback. The existing release
+metadata, asset identities, sizes and SHA-256 digests and the combined ZIP are
+checked against the pre-change snapshot; no release write/upload operation is
+part of this change. No original unredacted recording is published.

@@ -69,12 +69,14 @@ The observed conversation-link credentials are covered in publication copies.
 Publication copies retain 1920×1080 resolution, 30 fps and the original timeline,
 using H.264 video, AAC audio, yuv420p and MP4 fast-start metadata. The release is marked as a pre-release so it is excluded from GitHub's latest
 software release slot. The combined
-archive contains exactly the three sanitized MP4 files. GitHub may download the
-videos instead of playing them inline; the root README supplies clickable
-thumbnails and explicit download links.
+archive contains exactly the three sanitized MP4 files. Release asset links are
+downloads; the root README uses separate native GitHub video attachments for
+playback and retains explicit full-quality release download links. See the
+[README playback verification](PLAYBACK_VALIDATION.md).
 
-The thumbnails are 1280×720 WebP composites of actual interface frames, with a
-consistent navy/cyan title and play symbol. Their crops exclude linking credentials.
+The preserved thumbnail assets are 1280×720 WebP composites of actual interface
+frames, with a consistent navy/cyan title and play symbol. Their crops exclude
+linking credentials. Native players now replace those thumbnails in the README.
 
 [Release and downloads](https://github.com/boi1707/AgentSOC/releases/tag/capstone1-demos). Uploaded assets were downloaded
 and checked against the local SHA-256 digests; all three MP4s decoded successfully.
