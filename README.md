@@ -2,13 +2,25 @@
 <p align="center"><strong>Security Operations Workspace</strong><br>Tiếp nhận cảnh báo · Điều tra có bằng chứng · Phản ứng có người duyệt</p>
 
 <p align="center">
-  <a href="#quick-start">Chạy local</a> ·
-  <a href="#demo">Demo</a> ·
-  <a href="#capstone1-demos">Live demos</a> ·
-  <a href="#integrations">Tích hợp SOC</a> ·
-  <a href="docs/ARCHITECTURE.md">Kiến trúc</a> ·
-  <a href="docs/ASSISTANT_GROUNDING_FIX.md">Assistant và kiểm thử</a>
+  <a href="#overview">Overview</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#network-topology">Network topology</a> ·
+  <a href="#workflow">Workflow</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#validation">Security &amp; validation</a> ·
+  <a href="#capstone1-demos"><strong>Watch Live Demos</strong></a> ·
+  <a href="#documentation">Documentation</a>
 </p>
+
+<a id="overview"></a>
+
+## Project Overview and Objectives
+
+**Evidence before action.** AgentSOC is an LLM-assisted workspace for security
+incident analysis and response, developed by **C1NE.05** for **Capstone Project 1,
+Duy Tan University**. It complements Wazuh: receive alerts, correlate incidents,
+investigate bounded evidence, explain uncertainty and support human-authorized
+response with an auditable lifecycle.
 
 Ứng dụng SOC self-hosted cho chuyên viên vận hành: **Wazuh → inbox bền vững → correlation →
 Net/Host/Judge → investigation ledger → human review**. Console React/TypeScript/Tailwind,
@@ -17,107 +29,149 @@ FastAPI và worker riêng, dùng SQLite; không mang một hệ microservices n�
 Mặc định **không seed dữ liệu**, `LLM_MODE=mock`, `RESPONSE_MODE=dry-run`. Mock được gắn nhãn,
 không phải đánh giá an ninh thật. Không tự tải model, sửa Wazuh/VPN/firewall hay triển khai VPS.
 
-<a id="capstone1-demos"></a>
+### Default branch, safe defaults and recorded laboratory scope
 
-## Capstone 1 — Live Demonstrations
+| Scope | Verified meaning |
+| --- | --- |
+| Default-branch source | Reviewed at `eb1fee0`, including application changes `43fccf0` and `155d65c` through PR #26. It already contains Copilot prepare/confirm, the managed response worker and the pfSense mTLS lease-broker client. |
+| Default local configuration | Mock analysis, dry-run responses and live pfSense disabled; `AUTO_RESPONSE_MODE=disabled`. Presence of live code is not permission to enable it. |
+| Capstone laboratory recordings | Three selected objectives: Web-approved containment/recovery, Telegram-approved containment/recovery and endpoint investigation without unauthorized blocking. |
+| Deployment identity and broader acceptance | The media release targets source commit `66ff67b`; the exact deployed executable SHA is not established by the recordings. A fresh deployment and extended failure/acceptance scenarios still require independent verification. |
 
-**Evidence before action.** Three selected laboratory demonstrations of AgentSOC, an
-LLM-assisted pipeline for security incident analysis and response, by **C1NE.05**
-for **Capstone Project 1, Duy Tan University**.
+The assistant's evidence explanations are bounded and do not authorize firewall
+changes. The current Copilot can prepare an intent and present a separate,
+policy-validated human confirmation. Read-only pfREST diagnostics and the separate
+lease broker have different responsibilities. See the
+[claim-by-claim source and recording audit](docs/demos/PLAYBACK_VALIDATION.md).
 
-AgentSOC complements Wazuh. Its LLM assessments reflect available evidence and may
-remain uncertain. Every firewall response requires explicit human authorization
-and server-side policy validation; a pfSense lease bounds temporary containment.
+<a id="architecture"></a>
 
-### DEMO 01 — Web-Approved Containment
+## System Architecture
 
-[![DEMO 01: Web approval and verified lease removal](docs/demos/demo-01.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4)
+The API and worker share durable SQLite state. Ingestion, investigation,
+notification and human review have separate boundaries; a model output is an
+assessment, not an execution credential. The existing workflow definition is
+retained below. Its read-only assistant node denotes evidence explanation, not
+the full current Copilot action interface.
 
-Firewall log detection and Wazuh alert processing lead to an AgentSOC investigation,
-explicit approval through the Web interface, temporary pfSense containment, and
-automatic recovery after lease expiry.
+```mermaid
+flowchart LR
+    W[Wazuh] --> A[Authenticated ingestion]
+    A --> D[(SQLite inbox)]
+    D --> K[Durable worker]
+    K --> I[Net / Host / Judge]
+    I --> R[Analyst review]
+    R --> P[Response policy]
+    I --> T[TheHive / VirusTotal queues]
+    P --> O[Response outbox]
+    O --> S[Shuffle notification]
+    D --> Q[Read-only assistant / evidence citations]
+    I --> N[Proposal notification outbox]
+    N --> S
+    S --> TG[Telegram]
+    TG --> C[Trusted Shuffle ingress / signed callback]
+    C --> P
+```
 
-- **Capabilities:** evidence-grounded investigation, manual analyst review,
-  authorized containment, lease tracking and runtime removal verification.
-- **Observed outcome:** the traffic terminal changes from connected to failed and
-  back to connected; the console later reports **Runtime removal verified** and
-  runtime table membership **absent**. The shown lease is one minute. The separate
-  terminal probe supplies traffic evidence; the console does not claim an automated
-  independent traffic check.
-- **Watch / download:** [DEMO-01-Web-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4).
+The approved pfSense execution path uses the managed worker and a separate mTLS
+lease broker; pfREST remains a read-only diagnostics integration. The end-to-end
+response diagram below shows that additional execution boundary. For detailed
+storage, provenance, leases, egress and API boundaries, see
+[architecture](docs/ARCHITECTURE.md), [implementation scope](docs/IMPLEMENTATION.md)
+and the [current response runbook](docs/UNIFIED_LIVE_RESPONSE_UX.md). Older documents
+describe their recorded revisions; they are not a statement that current `main`
+lacks the broker.
 
-### DEMO 02 — Telegram-Approved Containment
+<a id="network-topology"></a>
 
-[![DEMO 02: Telegram approval for temporary containment](docs/demos/demo-02.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4)
+## Network Topology
 
-Snort network activity detection is processed through Wazuh and AgentSOC. A human
-operator reviews the evidence and explicitly approves temporary firewall enforcement
-through Telegram, followed by verified traffic recovery.
+The first diagram shows logical paths evidenced by the selected recordings and
+the current response design. It does not assert a complete routing inventory or
+that every sensor is co-located with the firewall.
 
-- **Capabilities:** network evidence correlation, shared Web/Telegram investigation,
-  remote human approval, temporary pfSense enforcement and expiry recovery.
-- **Observed outcome:** Snort rule **100102** records an RDP connection attempt;
-  the subsequent TCP/3389 probe shows a run of failed connections and then sustained
-  successful connections. The recording reports 15 consecutive failures and 21
-  successes after recovery. RDP connection activity alone is **not confirmation of
-  brute force or lateral movement**.
-- **Watch / download:** [DEMO-02-Telegram-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4).
+```mermaid
+flowchart LR
+    K["Kali lab source<br/>10.100.27.10"] -->|Test traffic| PF[pfSense lab firewall]
+    PF --> V["Windows lab endpoint<br/>172.22.50.10"]
+    S[Snort 3 sensor] -->|Network alerts| W[Wazuh manager / indexer]
+    V -->|Sysmon / Wazuh agent| W
+    PF -->|Firewall logs| W
+    W -->|Authenticated alert ingestion| A[AgentSOC API and worker]
+    U[Web / Telegram operator] -->|Explicit confirmation| A
+    A -->|Worker mTLS / scoped lease| B[Firewall-local lease broker]
+    B -->|Owned PF table membership / expiry cleanup| PF
+```
 
-### DEMO 03 — Evidence-Driven Endpoint Investigation
+### Earlier WireGuard / SSH topology — historical reference
 
-[![DEMO 03: evidence-grounded endpoint review](docs/demos/demo-03.webp)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4)
+![Original AgentSOC lab-to-VPS topology over WireGuard](docs/images/architecture.svg)
 
-Windows PowerShell EncodedCommand activity produces Sysmon telemetry and Wazuh
-alerts. AgentSOC investigates the available evidence and safely handles uncertainty
-without an unauthorized firewall block.
+This existing detailed SVG is preserved unchanged. Its SSH/nftables response
+arrow, addresses and VM resource labels describe the earlier design, not the
+current pfSense broker path or measured resource consumption. Wazuh, VPN and
+firewall infrastructure remain operator-managed outside the application.
 
-- **Capabilities:** host evidence investigation, evidence citations, cautious LLM
-  assessment, Web/Telegram review and response safety verification.
-- **Observed outcome:** the earlier GUI case concerns a PowerShell script-policy
-  file alert; the later terminal verification examines a **distinct rerun** with
-  Wazuh rule **92057** for a PowerShell process executing an encoded command. Its
-  final result shows `INVESTIGATION_FINISHED: YES`, `CASE_FIREWALL_LEASES: 0` and
-  `UNAUTHORIZED_FIREWALL_RESPONSE: NONE`. These views must not be treated as the
-  same incident. Suspicious PowerShell behavior does **not** establish real malware
-  execution or a confirmed compromise.
-- **Watch / download:** [DEMO-03-Endpoint-Investigation.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4).
+<a id="workflow"></a>
 
-[Download all three demos (ZIP)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/AgentSOC-Capstone1-Demos.zip) · [GitHub Release](https://github.com/boi1707/AgentSOC/releases/tag/capstone1-demos) ·
-[Evidence timestamps and publication notes](docs/demos/README.md)
+## End-to-End System Workflow
 
-The three selected laboratory demonstration objectives were achieved. These
-recordings do not establish completion of extended acceptance scenarios or
-statistical benchmarks, enterprise readiness, guaranteed AI accuracy, or measured
-performance improvements. The existing local mock/dry-run setup remains a separate
-workflow from these recorded laboratory sessions.
+1. Wazuh forwards authenticated alerts into a durable raw/normalized inbox;
+   source attribution and received/synthetic provenance are preserved.
+2. The worker correlates entities and time windows, snapshots evidence and creates
+   bounded investigation jobs.
+3. Scoped tools and Net/Host/Judge produce validated, cited assessments. Missing
+   evidence, provider errors and uncertainty remain visible in the ledger.
+4. The operator reviews evidence in Web or Telegram. Preparation records a durable
+   intent; only an explicit, authorized confirmation can admit the selected response.
+5. The managed worker revalidates evidence, source/destination scope, protected
+   networks, broker identity/ruleset and live acceptance before requesting a lease.
+6. Runtime observations and expiry cleanup are recorded separately from independent
+   traffic evidence; durable lifecycle notifications retain event and lease identity.
 
-Publication copies conceal linking credentials and unrelated private information.
-Thumbnails use actual recording frames. GitHub may download an MP4 instead of
-playing it inline; use the explicit download links above.
+```mermaid
+flowchart LR
+    E[Received evidence / investigation snapshot] --> I[Prepared response intent]
+    I --> H[Approver reviews and explicitly confirms]
+    H --> P[Server policy / evidence / mode recheck]
+    P --> Q[Durable managed response queue]
+    Q --> W[Worker revalidates broker readiness]
+    W --> B[mTLS lease broker / owned PF membership]
+    B --> X[Lease expiry / owned-only cleanup]
+    B --> R[Runtime observations and audit]
+    X --> R
+    T[Independent operator traffic observation] --> R
+    R --> N[Sequenced lifecycle notification / Telegram]
+```
 
-## Giao diện
+For an uncertain endpoint incident, investigation can finish with **no firewall
+response**. A high-severity alert, suspicious encoded command or AI confidence
+alone does not prove compromise or authorize containment.
 
-Ảnh chụp từ ứng dụng chạy local với database demo cách ly: dữ liệu synthetic được gửi qua
-HTTP ingestion, worker xử lý bằng mock AI và response ở chế độ dry-run. Các số liệu trong ảnh
-minh họa luồng vận hành, không phải kết quả đánh giá phát hiện trên hệ thống thật.
+<a id="features"></a>
 
-![AgentSOC console: tổng quan cảnh báo, incident và hàng đợi điều tra](docs/images/console-overview.png)
+## Key Features and Original Engineering Contributions
 
-<details>
-<summary><strong>Investigation workspace — bằng chứng, Net / Host / Judge và response review</strong></summary>
+### Original engineering contributions
 
-![AgentSOC incident detail với evidence inventory và Case integrations](docs/images/incident-investigation.png)
+- Durable authenticated ingestion, provenance-aware correlation and investigation
+  snapshots, rather than replacing Wazuh detection.
+- Bounded tool access, pseudonymization, guarded provider output, evidence citations
+  and an investigation ledger for Net/Host/Judge.
+- Shared Web/Telegram Copilot threads and durable response intents with ownership,
+  role, evidence, policy, expiry and duplicate-confirmation checks.
+- A managed response worker and scoped pfSense lease-broker protocol with mTLS,
+  identity/ruleset binding, runtime observations and owned-only cleanup.
+- Transactional outboxes, recipient receipts and lifecycle ordering that distinguish
+  current state, delayed history and ambiguous legacy observations.
+- A bilingual operational console, explicit unavailable/mock states, additive
+  migrations, isolated tests and rollback/acceptance runbooks.
 
-</details>
+These are application and integration contributions built around the third-party
+components listed below; they are not claims to have developed Wazuh, Snort,
+Sysmon, pfSense, Telegram or the LLM models.
 
-<details>
-<summary><strong>Mobile — System health và External integrations</strong></summary>
-
-<img src="docs/images/system-health-mobile.png" alt="AgentSOC System health trên màn hình mobile: database, worker và cấu hình provider" width="390" />
-
-</details>
-
-## Chức năng
+### Operational features
 
 - Overview: global aggregates, time series alert thật theo received time và backlog.
 - Alerts: filter/pagination phía server, normalized envelope, JSON gốc và liên kết incident.
@@ -135,9 +189,9 @@ minh họa luồng vận hành, không phải kết quả đánh giá phát hi�
 Không có graph, threat-intel hay ATT&CK coverage giả. Null/No data nghĩa là chưa có số đo.
 Provider configured không có nghĩa reachable; Wazuh không được gọi connected chỉ vì API đang chạy.
 
-### Read-only AI Assistant — Web và Telegram
+### Evidence-Grounded Assistant and Human-Approved Copilot — Web / Telegram
 
-Assistant dùng chung backend để giải thích **dữ kiện đã lưu**, không tạo lại kết luận điều tra.
+Luồng giải thích bằng chứng dùng chung backend để giải thích **dữ kiện đã lưu**, không tạo lại kết luận điều tra.
 Context gửi model chỉ gồm incident, IP nguồn/đích, rule và evidence IDs liên quan, rationale đã lưu
 cùng eligibility/lý do của chính sách máy chủ; không gửi toàn bộ normalized logs.
 
@@ -170,83 +224,37 @@ Fixture ICMP kiểm tra luồng `10.100.27.10 → 172.22.50.10`, rule `100101`, 
 stored verdict `benign`, confidence `0.92`, grounded `1`: **không đề xuất chặn** vì kết luận đã lưu
 không xác lập tấn công. Đây là kiểm thử tái dựng tình huống, không phải xác minh lại incident trên VPS.
 
-Assistant hội thoại không duyệt incident, chạy shell hoặc sửa pfSense. Giữ
+Phần giải thích bằng chứng không tự cấp quyền thực thi. Copilot hiện tại có thể chuẩn bị intent
+và cung cấp bước xác nhận riêng cho approver; câu trả lời LLM không phải phê duyệt. Với cấu hình
+local mặc định, giữ
 `RESPONSE_MODE=dry-run` và `PFSENSE_LIVE_ENABLED=0`.
 [Chẩn đoán lỗi, hợp đồng output, kiểm thử, deployment plan và rollback](docs/ASSISTANT_GROUNDING_FIX.md).
 
-### Phạm vi triển khai và xác minh
-
-| Phạm vi | Trạng thái |
-| --- | --- |
-| **Đã có trong source** | Assistant chỉ đọc với evidence citations; EN/VI; Telegram commands/inline buttons qua Shuffle; approval chung; notification outbox, retry và danh sách nhiều chat, gồm cấu hình hai chat. |
-| **Đã kiểm thử bằng mocks hoặc CI cách ly** | Quyền/HMAC/replay/race, hai notification recipients, Web/Telegram cùng trạng thái, dry-run; container Python 3.12, Backend/Worker cùng image, health, migration v2 và rollback bằng image cũ trên bản sao DB. Đây không phải live SOC E2E. |
-| **Cần xác minh live VPS/Shuffle/Telegram** | Image/configuration thực tế, WireGuard/Wazuh, provider live, TheHive/VirusTotal và workflow/bot thật; xác thực ingress, operator mapping, hai chat và durable delivery ledger phải được cấu hình, kiểm tra tại lab. |
-| **Thành phần bắt buộc — đã kiểm thử vòng đời bằng mô phỏng** | Vòng đời phê duyệt Web/Telegram, lease, chặn/gỡ tự động và kết quả đã được kiểm thử cục bộ bằng transport giả lập. pfSense thật vẫn chỉ đọc. |
-
 Assistant truy xuất evidence Wazuh **đã ingest vào AgentSOC**, không truy vấn Wazuh manager trực tiếp.
-Endpoint hội thoại không có quyền approve/reject, chạy shell hay thực thi mitigation; mọi quyết định
-đi qua review có cấu trúc. LLM lỗi không làm mất dữ kiện trả về hoặc thay đổi luồng ingestion/worker.
+Copilot dùng các bước prepare/confirm riêng với kiểm tra approver và chính sách phía máy chủ;
+không coi câu trả lời model hoặc lời đồng ý chung là quyền thực thi. LLM lỗi không làm mất
+dữ kiện trả về hoặc thay đổi luồng ingestion/worker.
 Xem [báo cáo nâng cấp AI Assistant](docs/UPGRADE_AI_ASSISTANT.md) và
 [deployment readiness, validation và rollback](docs/DEPLOYMENT_READINESS.md).
 
-```mermaid
-flowchart LR
-    W[Wazuh] --> A[Authenticated ingestion]
-    A --> D[(SQLite inbox)]
-    D --> K[Durable worker]
-    K --> I[Net / Host / Judge]
-    I --> R[Analyst review]
-    R --> P[Response policy]
-    I --> T[TheHive / VirusTotal queues]
-    P --> O[Response outbox]
-    O --> S[Shuffle notification]
-    D --> Q[Read-only assistant / evidence citations]
-    I --> N[Proposal notification outbox]
-    N --> S
-    S --> TG[Telegram]
-    TG --> C[Trusted Shuffle ingress / signed callback]
-    C --> P
-```
+<a id="technology"></a>
 
-## Quick start
+## Technology Stack and Integrations
 
-Cần Python 3.12+ và Node.js 22.12+. Mở đúng folder AgentSOC:
+| Layer | Technologies and role |
+| --- | --- |
+| Console | React, TypeScript, Tailwind; bilingual Web investigation and response review |
+| API and orchestration | Python 3.12+, FastAPI, independent worker; SQLite durable state |
+| Evidence pipeline | Wazuh alerts/indexer, Snort 3 network telemetry, Sysmon endpoint telemetry |
+| LLM investigation | Configured HTTPS provider, guarded Net/Host/Judge; mock mode for isolated work |
+| Containment | pfSense, firewall-local lease broker, mTLS; dry-run by default |
+| SOC integrations | TheHive, VirusTotal, Shuffle, Telegram; individually configured and gated |
+| Network context | Operator-managed WireGuard/VPN and lab networking |
+| Verification | Pytest, Ruff, Playwright, PHP broker simulation, isolated Docker/CI validation |
 
-```powershell
-git clone https://github.com/boi1707/AgentSOC.git
-cd AgentSOC
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.lock
-.\.venv\Scripts\python.exe -m scripts.dev --build
-```
+<a id="integrations"></a>
 
-Mở **http://127.0.0.1:8000/console**. Launcher tạo `.env` nếu thiếu, sinh hai key ứng dụng
-khác nhau khi trống, build console rồi chạy API + worker tách process. Không in key ra log.
-Đăng nhập `ADMIN_USERNAME` (mặc định `admin`) bằng `ADMIN_PASSWORD`, hoặc `APPROVE_KEY` trong
-`.env` khi admin password để trống. Bootstrap chỉ chạy nếu chưa có users.
-
-`ADMIN_PASSWORD` nếu được đặt phải có ít nhất 24 ký tự. Thay đổi biến này không đổi mật khẩu
-của tài khoản đã tồn tại trong database. `.env`, database, phiên đăng nhập và mật khẩu local
-không được đưa lên Git; bản clone mới không có sẵn tài khoản hay mật khẩu dùng chung.
-
-VS Code: **Tasks → Run Task → AgentSOC: local application**. Có task riêng cho demo và backend tests.
-Đã clone repo thì bỏ qua hai lệnh đầu. Chạy Linux tương đương với `.venv/bin/python`.
-Docker, local development và tham chiếu API: [Operations](docs/OPERATIONS.md).
-
-## Demo
-
-```powershell
-.\.venv\Scripts\python.exe -m scripts.dev --demo --build
-# Terminal khác, gửi fixture qua ingestion thật:
-.\.venv\Scripts\python.exe -m scripts.replay datasets/demo.jsonl --url http://127.0.0.1:8001 --fresh
-```
-
-Mở **http://127.0.0.1:8001/console**. Demo dùng `data/demo/agentsoc.db` (hoặc DEMO_DB), không dùng DB
-production; lưu cờ synthetic ở alert/case và hiển thị trong UI. Demo bắt buộc mock/dry-run, tắt
-Telegram, không SSH. Không seed trực tiếp case/verdict: fixture đi qua inbox, worker, tools và agents.
-`--fresh` chỉ dùng demo lại; không dùng khi đối chiếu nhãn dựa trên ID cũ.
-
-## Integrations
+### Optional integrations and operational commands
 
 Đã có các tích hợp tùy chọn, mặc định tắt:
 
@@ -263,7 +271,7 @@ Xem [hướng dẫn tích hợp và triển khai](docs/integrations.vi.md), [.en
 và [chi tiết TheHive](docs/thehive.md). Không đưa key thật hoặc URL webhook vào Git.
 
 Kết quả kiểm tra patch và giới hạn build/browser local được ghi riêng trong
-[validation-integrations.md](docs/validation-integrations.md); chưa xác minh tích hợp trên VPS.
+[validation-integrations.md](docs/validation-integrations.md); báo cáo này chỉ xác minh patch tại revision của nó, không chứng nhận mọi triển khai VPS.
 
 ### Telegram commands và approval an toàn
 
@@ -294,7 +302,86 @@ Mỗi action tạo một logical result event; retry notification không chạy 
 dedupe theo `(event_id, chat_id)` và giữ trạng thái bền vững. Telegram vẫn có thể nhận trùng một tin
 nhắn vật lý khi mất acknowledgement; không cam kết exactly-once physical delivery.
 
-## Phân quyền và response
+<a id="interface"></a>
+
+## Application Interface and Screenshots
+
+Ảnh chụp từ ứng dụng chạy local với database demo cách ly: dữ liệu synthetic được gửi qua
+HTTP ingestion, worker xử lý bằng mock AI và response ở chế độ dry-run. Các số liệu trong ảnh
+minh họa luồng vận hành, không phải kết quả đánh giá phát hiện trên hệ thống thật.
+
+![AgentSOC console: tổng quan cảnh báo, incident và hàng đợi điều tra](docs/images/console-overview.png)
+
+<details>
+<summary><strong>Investigation workspace — bằng chứng, Net / Host / Judge và response review</strong></summary>
+
+![AgentSOC incident detail với evidence inventory và Case integrations](docs/images/incident-investigation.png)
+
+</details>
+
+<details>
+<summary><strong>Mobile — System health và External integrations</strong></summary>
+
+<img src="docs/images/system-health-mobile.png" alt="AgentSOC System health trên màn hình mobile: database, worker và cấu hình provider" width="390" />
+
+</details>
+
+<a id="installation"></a>
+
+## Installation and Configuration
+
+<a id="quick-start"></a>
+
+### Quick start
+
+Cần Python 3.12+ và Node.js 22.12+. Mở đúng folder AgentSOC:
+
+```powershell
+git clone https://github.com/boi1707/AgentSOC.git
+cd AgentSOC
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.lock
+.\.venv\Scripts\python.exe -m scripts.dev --build
+```
+
+Mở **http://127.0.0.1:8000/console**. Launcher tạo `.env` nếu thiếu, sinh hai key ứng dụng
+khác nhau khi trống, build console rồi chạy API + worker tách process. Không in key ra log.
+Đăng nhập `ADMIN_USERNAME` (mặc định `admin`) bằng `ADMIN_PASSWORD`, hoặc `APPROVE_KEY` trong
+`.env` khi admin password để trống. Bootstrap chỉ chạy nếu chưa có users.
+
+`ADMIN_PASSWORD` nếu được đặt phải có ít nhất 24 ký tự. Thay đổi biến này không đổi mật khẩu
+của tài khoản đã tồn tại trong database. `.env`, database, phiên đăng nhập và mật khẩu local
+không được đưa lên Git; bản clone mới không có sẵn tài khoản hay mật khẩu dùng chung.
+
+VS Code: **Tasks → Run Task → AgentSOC: local application**. Có task riêng cho demo và backend tests.
+Đã clone repo thì bỏ qua hai lệnh đầu. Chạy Linux tương đương với `.venv/bin/python`.
+Docker, local development và tham chiếu API: [Operations](docs/OPERATIONS.md).
+
+<a id="demo"></a>
+
+### Isolated local demo
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.dev --demo --build
+# Terminal khác, gửi fixture qua ingestion thật:
+.\.venv\Scripts\python.exe -m scripts.replay datasets/demo.jsonl --url http://127.0.0.1:8001 --fresh
+```
+
+Mở **http://127.0.0.1:8001/console**. Demo dùng `data/demo/agentsoc.db` (hoặc DEMO_DB), không dùng DB
+production; lưu cờ synthetic ở alert/case và hiển thị trong UI. Demo bắt buộc mock/dry-run, tắt
+Telegram, không SSH. Không seed trực tiếp case/verdict: fixture đi qua inbox, worker, tools và agents.
+`--fresh` chỉ dùng demo lại; không dùng khi đối chiếu nhãn dựa trên ID cũ.
+
+This synthetic local demo is separate from the recorded Capstone laboratory
+sessions. Live broker admission and Telegram live controls are opt-in and require
+the [staging acceptance and rollout gates](docs/UNIFIED_LIVE_RESPONSE_UX.md).
+Do not enable them merely to reproduce the README screenshots.
+
+<a id="validation"></a>
+
+## Security Controls, Testing, and Validation
+
+### Roles, session security and response policy
 
 | Role | Quyền |
 | --- | --- |
@@ -308,7 +395,9 @@ Khi dùng HTTPS đặt `SESSION_COOKIE_SECURE=1`. Dùng localhost/VPN hoặc HTT
 Client legacy HTTP Basic `reviewer`/APPROVE_KEY vẫn có qua `/cases`; đây là credential compatibility
 có quyền duyệt, không cấp cho viewer/analyst. Mỗi operator nên có tài khoản riêng.
 
-Mọi response vẫn cần người duyệt. Server kiểm tra lại attack/confidence/groundedness, IP nguồn từ
+Trong luồng Web/Telegram được trình diễn, người vận hành phải xác nhận một intent cụ thể.
+Chính sách standard kiểm tra attack/confidence/groundedness; manual analyst cần lý do và network
+evidence hợp lệ, không biến verdict `review` thành bằng chứng tấn công. Server kiểm tra lại IP nguồn từ
 network evidence được cite, protected networks và mode. Mock/synthetic không được SSH. Intent/actor
 được lưu trước executor; approve lặp không thực thi lại. Crash/timeout mơ hồ là action_unknown, không
 retry SSH. `blocked` chưa có nghĩa đã verification nftables: verification_status vẫn not_verified.
@@ -317,20 +406,36 @@ Trong **`RESPONSE_MODE=dry-run`**, approval được lưu cùng kết quả mô 
 `blocked=false`, `verification_status=not_verified`; không gọi SSH hay sửa firewall. Compose chính
 giữ dry-run cho cả Backend/Worker. `LLM_MODE=live` chỉ cho phép phân tích, không cấp quyền blocking.
 
-### pfSense — Required Project Component (Implementation Pending)
+### pfSense — implemented broker path, gated live execution
 
-AgentSOC **bắt buộc tích hợp pfSense local** để chặn IP nguồn sau khi người vận hành Approve trên
-Web hoặc Telegram, xác minh việc chặn, tự động gỡ sau 24 giờ và gửi kết quả qua Shuffle.
-Hiện adapter chưa có chức năng thực thi; hệ thống tiếp tục giữ **Dry-Run** cho đến khi kiểm thử
-và được cấp phép kích hoạt.
+Current `main` contains the managed response worker and the separate firewall-local
+mTLS lease-broker client. `PfSenseAdapter` diagnostics over pfREST remain read-only;
+that does not mean the separate broker implementation is absent. A fresh default
+clone remains dry-run with `PFSENSE_LIVE_ENABLED=0`.
 
-`PfSenseAdapter` kiểm tra block plan và hỗ trợ chẩn đoán chỉ đọc qua HTTPS, gồm cấu hình alias,
-trạng thái apply và membership trong bảng PF. Worker đã được kiểm thử với transport giả lập,
-bao gồm hết hạn lease và tự gỡ chặn sau TTL. Sự kiện mô phỏng chỉ lưu local. `block/remove`
-trên pfSense thật vẫn bị vô hiệu hóa.
-[Tài liệu tích hợp pfSense](docs/PFSENSE_INTEGRATION.md).
+Live admission requires explicit configuration, trusted received evidence,
+approver confirmation, server-side policy validation, current independent
+acceptance, broker identity/ruleset binding and worker readiness. The worker alone
+uses the broker credentials. A prepared intent or an LLM message is not execution.
 
-## Kiểm thử và vận hành
+Containment duration is the approved TTL within server limits, not a universal
+24-hour interval. The selected recordings show short leases, runtime removal and
+traffic recovery. Runtime PF membership and independent traffic checks are
+different evidence; neither should be invented from the other.
+
+The three Capstone recordings do not prove acceptance of every failure, restart,
+rollback or deployment scenario. See [pfSense integration](docs/PFSENSE_INTEGRATION.md),
+[the broker implementation/runbook](integrations/pfsense/README.md),
+[current live workflow](docs/UNIFIED_LIVE_RESPONSE_UX.md), and
+[source-versus-lab audit](docs/demos/PLAYBACK_VALIDATION.md).
+
+### Validation scope
+
+The following historical reports keep their original dates, revisions, commands
+and results. They are not new test runs for this documentation change and are not
+proof of the deployed laboratory build. Later revision-specific evidence is in
+[unified live response validation](docs/UNIFIED_LIVE_RESPONSE_VALIDATION.md);
+the selected recording evidence is linked in the demonstration section.
 
 ### AI core evidence hardening — kiểm tra local ngày 26/11/2026
 
@@ -413,7 +518,123 @@ Browser test dùng Chrome có sẵn trên Windows hoặc Playwright Chromium; Li
 `npx playwright install --with-deps chromium` trong frontend trước browser test.
 Test tạo DB riêng, đi qua HTTP thật, worker process riêng và SQLite thật, nhưng dùng mock AI/dry-run;
 không gửi Telegram, chạy SSH thật hoặc tiêu tiền cloud API. Live integration chưa được bật tự động.
-## Tài liệu và giới hạn
+
+<a id="capstone1-demos"></a>
+
+## Capstone 1 — Live Demonstrations
+
+**Evidence before action.** Three selected laboratory demonstrations of AgentSOC, an
+LLM-assisted pipeline for security incident analysis and response, by **C1NE.05**
+for **Capstone Project 1, Duy Tan University**.
+
+AgentSOC complements Wazuh. Its LLM assessments reflect available evidence and may
+remain uncertain. Every firewall response requires explicit human authorization
+and server-side policy validation; a pfSense lease bounds temporary containment.
+
+<details>
+<summary><strong>DEMO 01 — Web-Approved Containment</strong></summary>
+
+https://github.com/user-attachments/assets/a8bf7dc3-b098-40f9-8302-28e90ef4f489
+
+Firewall log detection and Wazuh alert processing lead to an AgentSOC investigation,
+explicit approval through the Web interface, temporary pfSense containment, and
+automatic recovery after lease expiry.
+
+- **Capabilities:** evidence-grounded investigation, manual analyst review,
+  authorized containment, lease tracking and runtime removal verification.
+- **Observed outcome:** the traffic terminal changes from connected to failed and
+  back to connected; the console later reports **Runtime removal verified** and
+  runtime table membership **absent**. The shown lease is one minute. The separate
+  terminal probe supplies traffic evidence; the console does not claim an automated
+  independent traffic check.
+- **Full-quality download:** [DEMO-01-Web-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-01-Web-Approval.mp4).
+
+<details>
+<summary><strong>DEMO 02 — Telegram-Approved Containment</strong></summary>
+
+https://github.com/user-attachments/assets/17cdd0f4-ab1a-4cfe-9bff-48f8fc06a8fd
+
+Snort network activity detection is processed through Wazuh and AgentSOC. A human
+operator reviews the evidence and explicitly approves temporary firewall enforcement
+through Telegram, followed by verified traffic recovery.
+
+- **Capabilities:** network evidence correlation, shared Web/Telegram investigation,
+  remote human approval, temporary pfSense enforcement and expiry recovery.
+- **Observed outcome:** Snort rule **100102** records an RDP connection attempt;
+  the subsequent TCP/3389 probe shows a run of failed connections and then sustained
+  successful connections. The recording reports 15 consecutive failures and 21
+  successes after recovery. RDP connection activity alone is **not confirmation of
+  brute force or lateral movement**.
+- **Full-quality download:** [DEMO-02-Telegram-Approval.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-02-Telegram-Approval.mp4).
+
+<details>
+<summary><strong>DEMO 03 — Evidence-Driven Endpoint Investigation</strong></summary>
+
+https://github.com/user-attachments/assets/1e6b225b-9a40-41b7-9ad7-c2659f5ff8eb
+
+Windows PowerShell EncodedCommand activity produces Sysmon telemetry and Wazuh
+alerts. AgentSOC investigates the available evidence and safely handles uncertainty
+without an unauthorized firewall block.
+
+- **Capabilities:** host evidence investigation, evidence citations, cautious LLM
+  assessment, Web/Telegram review and response safety verification.
+- **Observed outcome:** the earlier GUI case concerns a PowerShell script-policy
+  file alert; the later terminal verification examines a **distinct rerun** with
+  Wazuh rule **92057** for a PowerShell process executing an encoded command. Its
+  final result shows `INVESTIGATION_FINISHED: YES`, `CASE_FIREWALL_LEASES: 0` and
+  `UNAUTHORIZED_FIREWALL_RESPONSE: NONE`. These views must not be treated as the
+  same incident. Suspicious PowerShell behavior does **not** establish real malware
+  execution or a confirmed compromise.
+- **Full-quality download:** [DEMO-03-Endpoint-Investigation.mp4](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/DEMO-03-Endpoint-Investigation.mp4).
+
+</details>
+
+</details>
+
+</details>
+
+[Download all three demos (ZIP)](https://github.com/boi1707/AgentSOC/releases/download/capstone1-demos/AgentSOC-Capstone1-Demos.zip) · [GitHub Release](https://github.com/boi1707/AgentSOC/releases/tag/capstone1-demos) ·
+[Evidence timestamps and publication notes](docs/demos/README.md)
+
+The three selected laboratory demonstration objectives were achieved. These
+recordings do not establish completion of extended acceptance scenarios or
+statistical benchmarks, enterprise readiness, guaranteed AI accuracy, or measured
+performance improvements. The existing local mock/dry-run setup remains a separate
+workflow from these recorded laboratory sessions.
+
+Publication copies conceal linking credentials and unrelated private information.
+Use the native players above to watch without downloading. The explicit full-quality
+download links remain available. Playback and publication details are recorded in the
+[README playback audit](docs/demos/PLAYBACK_VALIDATION.md).
+
+<a id="limitations"></a>
+
+## Limitations and Capstone 2 Roadmap
+
+Chưa đo RAM/CPU/throughput trên VPS đang chạy Wazuh, độ chính xác bằng nhãn thật hay chi phí model
+thật. Không dùng số mock làm số liệu đồ án. SQLite hiện dành cho một workspace; chưa SSO,
+multi-tenant hoặc audit chống sửa. Docker/CI cách ly và ba demo lab có phạm vi khác nhau;
+một recording không chứng nhận mọi kết nối VPS/Wazuh/LLM/Telegram hoặc mọi tình huống lỗi.
+Thông báo có acknowledgement không rõ vẫn có thể bị trùng; không cam kết exactly-once
+physical delivery. Không bật SSH/pfSense hoặc deploy VPS tự động; không publish datastore.
+
+### Capstone 2 priorities — proposed validation work
+
+- Build a labeled evaluation set and report detection/assessment quality with
+  reproducible methods, uncertainty and failure cases.
+- Measure resource consumption, throughput, retention and real provider costs on
+  an identified deployment rather than extrapolating from mocks.
+- Extend independent acceptance to duplicate confirmation, restart/reboot,
+  certificate failure, unrelated PF membership, delayed notifications and rollback.
+- Assess storage and operator-access requirements before proposing multi-workspace,
+  stronger audit integrity or identity-management changes.
+
+These are future priorities derived from documented limitations, not completed
+features, benchmark results or a production-readiness claim.
+
+<a id="documentation"></a>
+
+## Documentation, Contributors, and Credits
 
 - [Assistant grounding fix: chẩn đoán placeholder, retry, kiểm thử và rollout/rollback](docs/ASSISTANT_GROUNDING_FIX.md)
 - [Focused fallback: prompt retry khác biệt, tóm tắt chung Web/Telegram và CI](docs/ASSISTANT_FOCUSED_FALLBACK.md)
@@ -432,13 +653,16 @@ không gửi Telegram, chạy SSH thật hoặc tiêu tiền cloud API. Live int
 - [Phạm vi nghiệm thu](docs/IMPLEMENTATION.md)
 - [Kết quả kiểm thử local và các mục chưa xác minh](docs/VALIDATION.md)
 
-Chưa đo RAM/CPU/throughput được trên VPS đang chạy Wazuh, độ chính xác bằng nhãn thật hay chi phí model
-thật. Không dùng số mock làm số liệu đồ án. SQLite hiện dành cho một workspace; chưa SSO,
-multi-tenant hoặc audit chống sửa. Shuffle có durable notification outbox; Telegram trực tiếp chưa
-có spool/retry. Docker đã được xác minh trong CI cách ly; kết nối VPS/Wazuh/LLM live/Telegram thật
-vẫn cần kiểm tra ở môi trường tương ứng. pfSense local là thành phần bắt buộc đang chờ triển khai
-thực thi, không phải chức năng chặn đã hoạt động. Giữ Dry-Run đến khi kiểm thử và được cấp phép;
-không bật SSH/pfSense hoặc deploy VPS tự động; không publish datastore.
-License của dependencies được giữ tại `/THIRD_PARTY_NOTICES.txt` trong console build.
+- [Current Copilot, live response and lifecycle rollout](docs/UNIFIED_LIVE_RESPONSE_UX.md)
+- [Revision-specific response validation](docs/UNIFIED_LIVE_RESPONSE_VALIDATION.md)
+- [Recording evidence, privacy redactions and media checksums](docs/demos/README.md)
+- [README playback verification and capability audit](docs/demos/PLAYBACK_VALIDATION.md)
 
-See the [unified live response UX runbook](docs/UNIFIED_LIVE_RESPONSE_UX.md) for Telegram opt-in, lifecycle ordering, operator traffic evidence, migration and rollout.
+### Contributors and credits
+
+**C1NE.05 — Capstone Project 1, Duy Tan University.** Individual authorship is
+recorded in the [Git history and contributors](https://github.com/boi1707/AgentSOC/graphs/contributors).
+Wazuh, Snort, Sysmon, pfSense, WireGuard, TheHive, VirusTotal, Shuffle, Telegram and
+the configured model provider retain their respective authorship and licensing.
+See [architecture comparison and provenance](docs/ARCHITECTURE_COMPARISON.md).
+License của dependencies được giữ tại `/THIRD_PARTY_NOTICES.txt` trong console build.
